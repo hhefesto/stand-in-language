@@ -15,10 +15,13 @@ import ./Wire.bend as W
 # a Ref's template and function index; a StuckV's message number; where a
 # constant is in the template store). Agent 0 is never used, so 0 ends the
 # free list. Active pairs sit on a LIFO stack, as in Haskell, and every rule
-# consumes the pair it fires, so the count of interactions does not depend
-# on the order they fire in. The stack lives in the agents' last two words,
-# which no agent uses: entry k is words 6 and 7 of slot k, whatever agent is
-# there.
+# consumes the pair it fires. What a run shows does not depend on the order
+# pairs fire in; the count of interactions does where guided copying runs (a
+# dup-closure copies what is built when it fires, the rest pair by pair later;
+# measured in P8 N4), so the count is the LIFO order's. The stack lives in
+# the agents' last two words, which no agent uses: entry k is words 6 and 7
+# of slot k, whatever agent is there (a call on many threads keeps its pairs
+# in the threads' bags and an agent's owner in word 7; ic.c, P8 N4).
 
 # A closure body as the net compiles it: the runnable core with every
 # closure taken out into its template, a reference (template, function

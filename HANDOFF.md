@@ -49,6 +49,15 @@ invariants, the Church arithmetic out of the Prelude) is merged and ported
 round, worked on olimpo, is in and gated here (P8, "N3 on delfos"): the net's
 loop in x86-64 assembly. Next, in the user's order, are N4 and N5.
 
+**Updated 2026-11-20, on delfos.** `bend` up to `795a383` (the merge and
+N3) is pushed to origin, with the user's OK. N4's first round is in (P8,
+"N4, the first round"; on `bend` from branch `bend-n4`, local, not pushed):
+the net's loop on many threads, `TELOMARE_IC_THREADS=N`, off unless set. It
+shows what the one loop shows and gains only where a run is wide; its count
+depends on the order pairs fire in, which leaves the user a decision
+(section 8). Next, in the user's order, is N5; whether N4 gets a second
+round first is the user's call.
+
 **This file is committed only so it travels.** Master keeps HANDOFF.md out
 of the tree (`27bec343`), and so does `bend/dev/` (the dev tools and the
 parity corpus, committed for the move too). Drop both commits ("Hand off
@@ -2153,14 +2162,143 @@ instructions (olimpo's Ryzen: about a third of the cycles), and a fifth of the
 wall time; N3's C loop is about where the C was before (3% fewer cycles, 1%
 more instructions).
 
+**N4, the first round (2026-11-20, on delfos).** The user's order: N4, many
+cores, after N3. Branch `bend-n4` (worktree `~/src/telomare-n4`), on `bend`
+at `795a383`. Three things came of it.
+
+*How parallel a run is.* `TELOMARE_IC_LOOP=prof` (ic.c, "How parallel a run
+is") runs C's loop and gives every stacked pair a generation, one past the
+pair whose rule made it; the deepest generation is the run's critical path,
+which no number of cores beats. Per call to the loop (delfos,
+`~/telc/n4/profrun.sh`, `~/telc/n4/prof.log`):
+
+| program | interactions | critical path | most at once | bound P=4 | P=8 |
+|---|---|---|---|---|---|
+| tictactoe.telc, a turn (`1 4 2 5 3`) | 1.2-1.5 M | 22-23 k | ~1,200 | 3.9 | 7.5 |
+| simpleplus.telc `3 4`, main | 14,280 | 186 | 264 | 3.9 | 7.6 |
+| fib21.telc (`~/telc/cmp`) | 9.5 M | 542 k | 36 | 3.7 | 6.5 |
+| tree14.telc | 7.7 M | 393 k | 39 | 3.7 | 6.8 |
+| corpus (casea, cases, ctall) | 0.1-0.5 M | 13% of it | ~30-90 | 3.3 | 5.6 |
+
+So the guess that a run is mostly sequential was wrong: a tictactoe turn is
+55-65 interactions wide on average, and 98% of its interactions fire in
+rounds of 8 or more.
+
+*The count depends on the order pairs fire in.* The same tool pops in
+another order (`TELOMARE_IC_ORDER=bottom` or `random`, `TELOMARE_IC_SEED`):
+every display stays the same (tictactoe, simpleplus, fib21, tree14, the
+corpus but fact; random seeds 1-3, 51 runs), but the count moves where
+guided copying runs: tictactoe's game 7,534,180 (LIFO) against 7,542,258
+(bottom first) and 7,541,257-7,541,264 (random); simpleplus 17,919 against
+17,973; casea 114,029 against 114,057; fib21, tree14, cases and ctall the
+same. A dup-closure copies what is built when it fires; what is still being
+built becomes a frontier Dup, copied pair by pair later (DESIGN.md §5:
+guidance "costs performance, never meaning"). IC.bend's header said the
+count does not depend on the order; that held for the rules, not for guided
+copying, and the header now says so. So a run on many threads, whose order
+is the scheduler's, cannot keep the one loop's count: **a decision for the
+user** (section 8).
+
+*A runtime on N threads* (`TELOMARE_IC_THREADS=N`, ic.c "Many cores";
+unset, none of it runs). The same net and the same table: genic.bend prints
+the rules a second time (`// <generated rules-par>`, flavor `FlPar`) over
+the threads' primitives (`ntp_*`), with each kind's auxiliary ports
+(`ntp_aux`, from IC.bend's arity). Each thread has its own bag of pairs,
+free list, run of fresh agents (4,096 at a time), labels (65,536 at a time)
+and share of the fuel (4,096 at a time). Before a rule, the thread takes
+what the rule writes that is not its own: the two agents, what their
+auxiliary ports are wired to by an auxiliary port (a neighbor whose
+principal port faces the rule's agent is in no pair, and only that rule
+writes its word), and for a dup-closure the region and the agents at its
+frontier by an auxiliary port. Ownership is word 7 of the agent (a stack
+word on one loop; in a threaded call the pairs are in the bags), holding the
+owner and its epoch: a thread keeps what it took, so most rules take
+nothing, and lets go of everything at once by moving to its next epoch (when
+its bag is empty, or when two threads ask it at once). Taking another's
+agent asks the owner for it (one word per thread), who lets go of that agent
+between rules; a miss lets go of what the pair took, and of everything when
+the owner's number is lower, so of two threads that want each other's
+agents one gets on. A thread with 16 pairs or more gives the oldest half to
+a pool when someone is hungry, letting go of their agents first. Growing the
+net parks every other thread (wherever it is, a rule in progress included),
+grows as C's grow does, and moves every thread's view. A pair left to Bend is
+set aside and handed back stacked when no thread has work. When the fuel
+runs out the threads stop and the rest of the call runs on the one loop
+with what is left, so a run dies of fuel as it does there.
+`TELOMARE_IC_REPORT` times every call's loop (the threads' with fired,
+missed, gives, stale, Bend's pairs). No stale pair was ever seen.
+
+What it gives, delfos (i7-1160G7, 4 cores, 8 threads), the IC loop's time
+summed over a run's calls (`TELOMARE_IC_REPORT`), medians of 5
+(`~/telc/n4/n4bench.sh`, the variants interleaved 3 s apart, the gate's
+binary, before the gate's other steps; delfos's desktop up, load under 1.2):
+
+| loop, ms | asm | C | 1 thread | 2 | 3 | 4 | 8 |
+|---|---|---|---|---|---|---|---|
+| tictactoe.telc (`1 4 2 5 3`) | 113.6 | 142.1 | 192.2 | 116.1 | 103.5 | 96.5 | 101.2 |
+| fib21.telc | 146.9 | 185.1 | 233.5 | 333.4 | 363.5 | 409.6 | 505.0 |
+| tree14.telc | 123.2 | 157.2 | 197.6 | 270.2 | 304.4 | 352.4 | 435.6 |
+
+(`~/telc/gaten4f/logs/bench.out`.) tictactoe's game counts 7,532,353 to
+7,533,850 interactions on threads (7,534,180 on one loop), with 9 k (2
+threads) to 42 k (8) missed takes; fib21 and tree14 count the one loop's
+on every thread count, with 210-450 k missed takes.
+
+On tictactoe 4 threads take 15% less than the assembly and a third less
+than C's loop; 8 threads (two to a core) add nothing. On fib21 and tree14,
+about 36-39 pairs wide, every thread count loses, and more threads lose
+more: the pairs a thread gives away are entangled with what it works on, so
+the threads keep asking each other for agents. One thread's loop takes a
+quarter to a third longer than C's (`perf stat` on the whole run,
+tictactoe: 947 M cycles and 3.6 G instructions against 731 M and 2.6 G):
+the ownership checks, the bag and the bookkeeping; and it is C, not the
+assembly. Tried and dropped, in order: a lock per agent per rule (a CAS for
+each of about four agents a rule: one thread 382 ms, 2.2x C's cycles);
+asking an owner to let go of everything (two threads with one pair each
+livelocked); always_inline on the primitives (5% more cycles). Giving pairs
+away only from 64 or 256 on trades one kind of run for the other: at 256,
+fib21 took 217 and 255 ms on 2 and 4 threads (9-16 k misses) but tictactoe
+151 and 164 ms; 16 is kept, for the wide runs.
+
+So the first round is a threaded runtime that shows what the one loop shows
+(the gate below) and pays only where a run is wide. What would make it pay:
+links HVM2's way, where an auxiliary wire between two agents is one cell
+that each end fills by an atomic exchange, so a rule never writes a
+neighbor and adjacent pairs never conflict (a new representation of the net
+for the threaded phase, converted at the call's ends, or for the net itself,
+which IC.bend and the native test read); a switch to threads only when the
+stack is wide; the threaded loop in assembly; and more cores (olimpo's Ryzen
+7 3700X has 8, 16 threads).
+
+Gated on delfos (`~/telc/n4/n4gate.sh`, `GATE=~/telc/gaten4f`, inside
+`nix develop`, under systemd's `MemoryMax=11G`; 4 h 52 min), the steps the
+change reaches, as for N3: the build; `genic` prints `ic.c` byte for byte;
+tests/native.bend 3 groups on the assembly's loop (825 s) and on C's (817
+s), tests/rules.bend 3 on both (825 s, 830 s); goldens 68 passed, 0 failed;
+lsp 3/3; perr 960 cases, 0 failures; corpus meters 17 and certificates 16
+the same; proofs: open none, `bend PROOF.bend --verdict`, NetProof and
+NetModel `--verdict` all print ALL PROOFS CHECK. The other test files don't
+import Native.bend, and IC.bend's change is a comment. `gate.sh threads`:
+the corpus's meters show the oracle's displays on 2, 4 and 8 threads (14
+each); of the IC's goldens on 4 threads, 15 passed and
+`eal-refused.telc-ic` failed for want of its `.telc`, since the case list
+lacked the `.compile` that writes it (eal-refused has no `.ic-compile`).
+The list now has it, and the three `.ic-meter` cases it also lacked; those
+five then passed on 4 threads, on the same binaries (`~/telc/n4/n4delta.sh`,
+15 min; simpleplus's and tictactoe's `.ic-meter` with counts of their own).
+So the script's last line, N4 GATE FAILED, is that one case. `nix flake
+check` was not run.
+
 **Next, in order:**
 - N3 is a first round: the dispatch's one indirect jump and the net's
   scattered words are most of what is left. A turn is capped at 10M
   interactions (about 0.3 s), so today's programs gain little per turn.
-- N4: many cores, HVM2-style: per-thread pair stacks, atomic linking,
-  per-thread free lists and label ranges; counts stay exact, the net's
-  words then need not be IC.bend's (the test would compare readback and
-  counts instead).
+- N4: the first round is in (above): opt-in, and a gain only where a run
+  is wide. Its next steps, in the order they look to pay: links HVM2's way
+  (an auxiliary wire as one cell each end fills by an atomic exchange, so a
+  rule never writes a neighbor), threads only when the stack is wide, the
+  threaded loop in assembly. Which count a threaded run prints is the
+  user's decision (section 8).
 - N5: the GPU, from the same C. Bend's own GPU targets are CUDA and Metal
   only. olimpo's GPU is an AMD RX 580 (Polaris, gfx803): no CUDA, and
   ROCm no longer supports it; Vulkan compute (RADV) runs on it, with
@@ -3112,6 +3250,20 @@ that never uses one runs on master).
   costs in an array, from 416 s and 9.1G). (The `bend-proof` check,
   `--verdict` with BendTT's kernel built from the `lean` input, is in
   `nix flake check` since 2026-10-22.)
+- simpleplus's compile time (2026-11-19): `--ic --meter` takes 767-781 s
+  since the `98c963c2` merge, against 268-274 s before: its main keeps a
+  check, so the plan runs the check analysis three more times, and perf
+  puts 97% of the analysis in the runtime freeing values it copied
+  (`span_fade` 45%, `term_drop` 40%, `spin_33` 12%), under 1% in Plan.bend
+  (section 3, "Worse: compile time"). Which copies is not traced. N4 did
+  not need it; open.
+- N4's count, **a decision for the user**: on many threads a run shows what
+  the one loop shows, but where guided copying runs its interaction count
+  is the order's (P8, "N4, the first round": tictactoe's game 7,532,353 to
+  7,533,850 on threads, 7,534,180 on one loop). Now a threaded run prints
+  its own count with `--meter`, and `gate.sh threads` compares everything
+  else. The other way: `--meter` keeps a run on the one loop, so every
+  count printed is the reference's.
 - Appendix A analogues, kept for byte-identical output:
   - `__case_*` helper names, with the pruner keeping
     `and`/`listEqual`/`foldl`/`abort` by name (`Desugar.bend`,
@@ -3134,8 +3286,9 @@ that never uses one runs on master).
   --check-only`.
 - By hand: `bend bend/Native.bend -o /tmp/bin/telomare` (~90 s), then
   `test/golden/run.sh /tmp/bin check 'GLOB'`. Modes: `record` (writes
-  `expected/`, only with the oracle), `record-port` (writes `port/`) and
-  `check`.
+  `expected/`, only with the oracle), `record-port` (writes `port/`),
+  `check`, and `check-shown` (everything but the `IC interactions` lines,
+  for runs on many threads).
 - The goldens hold the oracle's (master's since 2026-10-27) exit status,
   stdout, stderr and written files for 41 cases (`test/golden/cases`). Where the port changes a format
   on purpose: list it in section 7 and re-record only that case, into
@@ -3143,13 +3296,24 @@ that never uses one runs on master).
 - A full golden pass on haskell-final took ~11.5 min; the port's patterns
   take a few minutes.
 - Corpus parity: see section 10.
-- `bend/dev/gate.sh [build|tests|goldens|corpus|proofs|all]` runs the
-  build, the bend tests (expected lines from `nix/bend.nix`), the goldens,
-  the corpus and the proofs (`bend bend/PROOF.bend`, and `--verdict` too
-  when `BENDTT` names the kernel, bend/SIZING-PROOF.md §7), as P1–P7 and
-  the sizing proof did. Binaries and logs go to `$GATE` (default
+- `bend/dev/gate.sh [build|tests|goldens|lsp|perr|corpus|proofs|all|threads]`
+  runs the build, the bend tests (expected lines from `nix/bend.nix`), the
+  goldens, the language server's sessions, the parse errors, the corpus and
+  the proofs (`bend bend/PROOF.bend`, and `--verdict` too when `BENDTT`
+  names the kernel, bend/SIZING-PROOF.md §7), as P1–P7 and the sizing proof
+  did. `threads` (not in `all`; P8 N4) runs the IC's goldens (the cases
+  that run the net, and the compiles their `.telc` cases read) on
+  `GOLDEN_THREADS` threads (default 4) with `check-shown`, and the corpus's
+  meters on `CORPUS_THREADS` (default 2, 4 and 8) against the oracle's
+  displays. Binaries and logs go to `$GATE` (default
   `/tmp/telomare-gate`); it prints `GATE OK` or `GATE FAILED`. Run it
   inside `nix develop`.
+- The IC's switches, all read from the environment: `TELOMARE_IC_LOOP=c`
+  (C's loop instead of the assembly), `=prof` (C's loop measuring how
+  parallel each call is, printed to stderr; another order with
+  `TELOMARE_IC_ORDER=bottom` or `random`, and `TELOMARE_IC_SEED`),
+  `TELOMARE_IC_THREADS=N` (N threads, at most 64; 0 or unset, none) and
+  `TELOMARE_IC_REPORT` (each call's loop timed on stderr).
 
 ## 10. Dev tools and the parity corpus (`bend/dev/`, committed for the move)
 

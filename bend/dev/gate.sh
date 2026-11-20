@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# gate.sh [build|tests|goldens|lsp|perr|corpus|proofs|all]...: the handoff's
-# verifying checks by hand, as P1-P7 ran them, and the proofs. Binaries go
-# to $GATE/bin and logs to $GATE/logs; GATE defaults to /tmp/telomare-gate.
-# Run from anywhere in the repo, inside `nix develop`. `nix flake check` is
-# the rest of the gate.
+# gate.sh [build|tests|goldens|lsp|perr|corpus|proofs|all|threads]...: the
+# handoff's verifying checks by hand, as P1-P7 ran them, and the proofs.
+# Binaries go to $GATE/bin and logs to $GATE/logs; GATE defaults to
+# /tmp/telomare-gate. Run from anywhere in the repo, inside `nix develop`.
+# `nix flake check` is the rest of the gate. `threads` (not in `all`) runs
+# the IC's goldens and the corpus's meters on many threads (P8 N4).
 set -uo pipefail
 S=${GATE:-/tmp/telomare-gate}
 R=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
@@ -149,6 +150,41 @@ proofs() {
   done
 }
 
+# The IC's goldens on 4 threads, and the corpus's meters on 2, 4 and 8
+# (GOLDEN_THREADS, CORPUS_THREADS; TELOMARE_IC_THREADS, P8 N4): everything
+# shown must be the one loop's, the count need not be (it depends on the
+# order pairs fire in). The goldens are the cases that run the net, and the
+# compiles their .telc cases read: a program's .ic-compile, or its .compile
+# where it has none (eal-refused).
+threads() {
+  local n m ref p o c
+  local pats="*.ic *.ic-carry *.ic-abort *.ic-reject *.ic-meter *.test-game-ic *.ic-compile *.telc-ic"
+  for c in test/golden/expected/*.telc-ic; do
+    c=$(basename "${c%.telc-ic}")
+    [ -f "test/golden/expected/$c.ic-compile" ] || pats="$pats $c.compile"
+  done
+  for n in ${GOLDEN_THREADS:-4}; do
+    echo "== goldens, $n threads"
+    TELOMARE_IC_THREADS=$n bash test/golden/run.sh "$B" check-shown $pats > "$S/logs/goldens-t$n.out" 2>&1
+    tail -1 "$S/logs/goldens-t$n.out"
+    grep -q '^FAIL' "$S/logs/goldens-t$n.out" && { grep '^FAIL' "$S/logs/goldens-t$n.out"; fail=1; }
+  done
+  cd "$R/bend/dev/corpus"
+  for n in ${CORPUS_THREADS:-2 4 8}; do
+    echo "== corpus meters, $n threads"
+    m=0
+    for ref in *.hs-ic; do
+      p=${ref%.hs-*}
+      o=$S/logs/corpus-$p.t$n
+      TELOMARE_IC_THREADS=$n timeout 600 "$B/telomare" $p.tel --ic --meter < /dev/null > $o 2>&1
+      if ! diff -q <(grep -v '^IC interactions' $o) $ref > /dev/null; then echo "METER DISPLAY DIFF $p"; fail=1
+      else m=$((m+1)); fi
+    done
+    echo "meters shown the same: $m"
+  done
+  cd "$R"
+}
+
 for s in "${steps[@]}"; do
   case $s in
     build) build ;;
@@ -159,6 +195,7 @@ for s in "${steps[@]}"; do
     corpus) corpus ;;
     proofs) proofs ;;
     all) build; tests; goldens; lsp; perr; corpus; proofs ;;
+    threads) threads ;;
   esac
 done
 [ $fail -eq 0 ] && echo "GATE OK" || echo "GATE FAILED"

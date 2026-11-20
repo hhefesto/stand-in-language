@@ -9,6 +9,12 @@
 #   test/golden/run.sh BIN_DIR record      [PATTERN...]   write expected/NAME
 #   test/golden/run.sh BIN_DIR record-port [PATTERN...]   write port/NAME
 #   test/golden/run.sh BIN_DIR check       [PATTERN...]   compare, report PASS/FAIL
+#   test/golden/run.sh BIN_DIR check-shown [PATTERN...]   compare all but the
+#                                                         `IC interactions: N` lines
+#
+# check-shown is for the IC's loop on many threads (TELOMARE_IC_THREADS,
+# HANDOFF.md P8 N4), whose count depends on the order pairs fire in, while
+# everything the program shows does not.
 #
 # BIN_DIR holds `telomare` (and `telomare-repl` for the repl cases). Each
 # PATTERN is a shell glob over case names; a case runs when any matches, and
@@ -25,7 +31,7 @@
 set -euo pipefail
 
 if [ "$#" -lt 2 ]; then
-  echo "usage: $0 BIN_DIR record|check [PATTERN...]" >&2
+  echo "usage: $0 BIN_DIR record|record-port|check|check-shown [PATTERN...]" >&2
   exit 2
 fi
 bin_dir="$(cd "$1" && pwd)"
@@ -34,9 +40,9 @@ shift 2
 patterns=("$@")
 if [ "${#patterns[@]}" -eq 0 ]; then patterns=('*'); fi
 case "$mode" in
-  record | record-port | check) ;;
+  record | record-port | check | check-shown) ;;
   *)
-    echo "$0: mode must be record, record-port or check" >&2
+    echo "$0: mode must be record, record-port, check or check-shown" >&2
     exit 2
     ;;
 esac
@@ -129,6 +135,10 @@ run() {
   elif [ -f "$want" ] && cmp -s "$out" "$want"; then
     passed=$((passed + 1))
     printf 'PASS %s\n' "$name"
+  elif [ "$mode" = check-shown ] && [ -f "$want" ] &&
+    cmp -s <(grep -v '^IC interactions: ' "$out") <(grep -v '^IC interactions: ' "$want"); then
+    passed=$((passed + 1))
+    printf 'PASS %s (shown)\n' "$name"
   else
     failed=$((failed + 1))
     printf 'FAIL %s\n' "$name"
@@ -158,7 +168,7 @@ replin_() {
 # shellcheck source=test/golden/cases
 . "$root/test/golden/cases"
 
-if [ "$mode" = check ]; then
+if [ "$mode" = check ] || [ "$mode" = check-shown ]; then
   printf '%s passed, %s failed\n' "$passed" "$failed"
   if [ "$failed" -ne 0 ]; then exit 1; fi
 fi

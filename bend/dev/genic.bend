@@ -12,7 +12,8 @@ import ../Text.bend as Tx
 #
 # The flake's `ic-generated` check fails when the file differs from this
 # program's output. The dispatch comes from IC.bend's own rule.of and kinds,
-# the rules' bodies from Rules.bend's table.
+# the rules' bodies from Rules.bend's table: printed for C's loop (`rules`),
+# again for the threads (`rules-par`, P8 N4), and as x86-64 assembly (`x64`).
 
 type KN is Data:
   KN{+k: U32, +name: String}
@@ -213,77 +214,125 @@ def c.port(p: Ru.Pt) -> String:
     case Ru.PJ2{}:
       "j.p2"
 
-def c.op(+ind: String, op: Ru.Op) -> String:
+# Which machine a rule's C is printed over: C's loop (Nt, nt_*), or the
+# threads' (P8 N4: Ntp, ntp_*, whose labels come from the thread's own range).
+type Fl is Data:
+  FlSeq{}
+  FlPar{}
+
+# A primitive's name.
+def fl.p(f: Fl, +name: String) -> String:
+  match f:
+    case FlSeq{}:
+      "nt_" ++ name
+    case FlPar{}:
+      "ntp_" ++ name
+
+def fl.t(f: Fl) -> String:
+  match f:
+    case FlSeq{}:
+      "Nt"
+    case FlPar{}:
+      "Ntp"
+
+def c.fresh(f: Fl, +ind: String, +v: String) -> String:
+  match f:
+    case FlSeq{}:
+      ind ++ "u32 " ++ v ++ " = x->label;\n" ++ ind ++ "x->label += 1;\n"
+    case FlPar{}:
+      ind ++ "u32 " ++ v ++ " = ntp_fresh(x);\n"
+
+def c.op(+f: Fl, +ind: String, op: Ru.Op) -> String:
   match op:
     case Ru.Spend{}:
-      ind ++ "nt_spend(x);\n"
+      ind ++ fl.p(f, "spend") ++ "(x);\n"
     case Ru.DelN{}:
-      ind ++ "nt_delete(x, n);\n"
+      ind ++ fl.p(f, "delete") ++ "(x, n);\n"
     case Ru.DelM{}:
-      ind ++ "nt_delete(x, m);\n"
+      ind ++ fl.p(f, "delete") ++ "(x, m);\n"
     case Ru.Del2{}:
-      ind ++ "nt_del2(x, n, m);\n"
+      ind ++ fl.p(f, "del2") ++ "(x, n, m);\n"
     case Ru.New{+v, +k, +a, +b}:
-      ind ++ "u32 " ++ v ++ " = nt_alloc(x, " ++ c.word(k) ++ ", " ++ c.word(a) ++ ", " ++ c.word(b) ++ ");\n"
+      ind ++ "u32 " ++ v ++ " = " ++ fl.p(f, "alloc") ++ "(x, " ++ c.word(k) ++ ", " ++ c.word(a) ++ ", " ++ c.word(b) ++ ");\n"
     case Ru.Spare{+k}:
-      ind ++ "nt_alloc(x, " ++ c.word(k) ++ ", 0, 0);\n"
+      ind ++ fl.p(f, "alloc") ++ "(x, " ++ c.word(k) ++ ", 0, 0);\n"
     case Ru.Fresh{+v}:
-      ind ++ "u32 " ++ v ++ " = x->label;\n" ++ ind ++ "x->label += 1;\n"
+      c.fresh(f, ind, v)
     case Ru.Parts{+l, +r}:
-      ind ++ "u32 " ++ l ++ " = nt_const_node(x, x->t[j.a]);\n"
-        ++ ind ++ "u32 " ++ r ++ " = nt_const_node(x, x->t[j.a + 1]);\n"
+      ind ++ "u32 " ++ l ++ " = " ++ fl.p(f, "const_node") ++ "(x, x->t[j.a]);\n"
+        ++ ind ++ "u32 " ++ r ++ " = " ++ fl.p(f, "const_node") ++ "(x, x->t[j.a + 1]);\n"
     case Ru.Wire{+p, +q}:
-      ind ++ "nt_connect(x, " ++ c.port(p) ++ ", " ++ c.port(q) ++ ");\n"
+      ind ++ fl.p(f, "connect") ++ "(x, " ++ c.port(p) ++ ", " ++ c.port(q) ++ ");\n"
     case Ru.Inst{}:
-      ind ++ "nt_instantiate(x, j.a, i.p1, i.p2);\n"
+      ind ++ fl.p(f, "instantiate") ++ "(x, j.a, i.p1, i.p2);\n"
 
-def c.ops(+ind: String, ops: List<&2, Ru.Op>) -> String:
+def c.ops(+f: Fl, +ind: String, ops: List<&2, Ru.Op>) -> String:
   match ops:
     case Nil{}:
       ""
     case Con{op, rest}:
-      c.op(ind, op) ++ c.ops(ind, rest)
+      c.op(f, ind, op) ++ c.ops(f, ind, rest)
 
-def c.act(a: Ru.Act) -> String:
+def c.act(+f: Fl, a: Ru.Act) -> String:
   match a:
     case Ru.Bendy{}:
       ""
     case Ru.Plain{+ops}:
-      c.ops("      ", ops)
+      c.ops(f, "      ", ops)
     case Ru.ByLabel{+first, +same, +differ}:
-      c.ops("      ", first)
-        ++ "      if (i.a == j.a) {\n" ++ c.ops("        ", same)
-        ++ "      } else {\n" ++ c.ops("        ", differ) ++ "      }\n"
+      c.ops(f, "      ", first)
+        ++ "      if (i.a == j.a) {\n" ++ c.ops(f, "        ", same)
+        ++ "      } else {\n" ++ c.ops(f, "        ", differ) ++ "      }\n"
     case Ru.ByPlan{+plain}:
-      "      u32 s = nt_plan_of(x, j.p1);\n      if (s == 0) {\n        nt_dup_pair(x, n, i, m, j);\n"
-        ++ "      } else {\n        nt_dup_closure(x, s, n, i, m);\n      }\n"
+      "      u32 s = " ++ fl.p(f, "plan_of") ++ "(x, j.p1);\n      if (s == 0) {\n        " ++ fl.p(f, "dup_pair") ++ "(x, n, i, m, j);\n"
+        ++ "      } else {\n        " ++ fl.p(f, "dup_closure") ++ "(x, s, n, i, m);\n      }\n"
 
-def c.rule(+r: IC.Rule) -> String:
-  "    case " ++ rule.name(r) ++ ": {\n" ++ c.act(Ru.act(r)) ++ "      return;\n    }\n"
+def c.rule(+f: Fl, +r: IC.Rule) -> String:
+  "    case " ++ rule.name(r) ++ ": {\n" ++ c.act(f, Ru.act(r)) ++ "      return;\n    }\n"
 
 # The plain copy of a pair, out of line: inlined, it costs a run about 3%.
-def c.plain(a: Ru.Act) -> String:
+def c.plain(+f: Fl, a: Ru.Act) -> String:
   match a:
     case Ru.ByPlan{+plain}:
-      "static void nt_dup_pair(Nt* x, u32 n, NtI i, u32 m, NtI j) {\n" ++ c.ops("  ", plain) ++ "}\n\n"
+      "static void " ++ fl.p(f, "dup_pair") ++ "(" ++ fl.t(f) ++ "* x, u32 n, NtI i, u32 m, NtI j) {\n" ++ c.ops(f, "  ", plain) ++ "}\n\n"
     case _:
       ""
 
-def c.rules(rs: List<&2, IC.Rule>) -> String:
+def c.rules(+f: Fl, rs: List<&2, IC.Rule>) -> String:
   match rs:
     case Nil{}:
       ""
     case Con{+r, rest}:
-      c.rule(r) ++ c.rules(rest)
+      c.rule(f, r) ++ c.rules(f, rest)
 
-def part.rules() -> String:
-  c.plain(Ru.act(IC.RDupPlanned{}))
+def c.apply(+f: Fl) -> String:
+  c.plain(f, Ru.act(IC.RDupPlanned{}))
     ++ "// Inlined into its one caller: passed on the stack, the two infos cost a\n"
     ++ "// store-forwarding stall each (P8 N2: 15% of a run).\n"
-    ++ "static inline __attribute__((always_inline)) void nt_apply(Nt* x, u8 r, u32 n, NtI i, u32 m, NtI j) {\n"
+    ++ "static inline __attribute__((always_inline)) void " ++ fl.p(f, "apply") ++ "(" ++ fl.t(f) ++ "* x, u8 r, u32 n, NtI i, u32 m, NtI j) {\n"
     ++ "  switch (r) {\n"
-    ++ c.rules(fired())
+    ++ c.rules(f, fired())
     ++ "  }\n}\n"
+
+def part.rules() -> String:
+  c.apply(FlSeq{})
+
+# How many auxiliary ports an agent of each kind has (IC.bend's arity, less
+# the principal): what a rule fired on many threads locks of its two agents'
+# surroundings.
+def aux.cells(ks: List<&2, KN>) -> String:
+  match ks:
+    case Nil{}:
+      ""
+    case Con{x, rest}:
+      match x:
+        case KN{+k, +name}:
+          "[" ++ name ++ "] = " ++ U32.show((IC.arity(k) - 1 : U32)) ++ ", " ++ aux.cells(rest)
+
+# The same rules for the threads (P8 N4), over their own primitives.
+def part.rules.par() -> String:
+  "static const u8 ntp_aux[NT_KINDS] = {" ++ aux.cells(kinds()) ++ "};\n\n"
+    ++ c.apply(FlPar{})
 
 # The x86-64 loop
 # ----------------
@@ -862,8 +911,15 @@ def part.named.if(rules: Bool, dispatch: Bool, +name: String) -> String:
         case False{}:
           part.named.x64(String.eq(name, "x64"), name)
 
+def part.named.par(par: Bool, +name: String) -> String:
+  match par:
+    case True{}:
+      part.rules.par()
+    case False{}:
+      part.named.if(String.eq(name, "rules"), String.eq(name, "dispatch"), name)
+
 def part.named(+name: String) -> String:
-  part.named.if(String.eq(name, "rules"), String.eq(name, "dispatch"), name)
+  part.named.par(String.eq(name, "rules-par"), name)
 
 type LO is Data:
   LO{+emit: String, +inside: Bool}

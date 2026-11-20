@@ -475,8 +475,8 @@ This is outside the runtime, but it is the longest wait a user sees.</li>
 <tr><td>N2</td><td>The costs around the C</td><td>First round done, local</td></tr>
 <tr><td>&mdash;</td><td>Rule table and printer</td><td>Written today, local, gate running</td></tr>
 <tr><td>N3</td><td>x86-64 assembly: dispatch and hot rules</td><td>First round done (2026-11-18), gated on delfos (2026-11-20), local</td></tr>
-<tr><td>N4</td><td>Many cores, HVM2-style</td><td>Not started; design problems open</td></tr>
-<tr><td>N5</td><td>GPU, from the same description</td><td>Not started; path undecided</td></tr>
+<tr><td>N4</td><td>Many cores</td><td>First round done (2026-11-20, delfos), local: opt-in, shows what the one loop shows, gains only on wide runs</td></tr>
+<tr><td>N5</td><td>GPU, from the same description</td><td>Not started; Vulkan compute first (the user&rsquo;s decision, 2026-11-18)</td></tr>
 </table>
 
 <h3>N3: assembly</h3>
@@ -489,11 +489,22 @@ the C one. On the tic-tac-toe game from a <code>.telc</code>: 874 M user cycles 
 inline, 565 M in assembly; 243 &rarr; 167 ms wall.</p>
 
 <h3>N4: many cores</h3>
-<p>The plan: per-thread pair stacks and free lists, per-thread label ranges, atomic linking. IC.bend&rsquo;s header
-claims each rule consumes the pair it fires, so the count doesn&rsquo;t depend on firing order, which is what makes
-this possible. That claim isn&rsquo;t proved, and no test fires pairs in a different order. Two things need design first:
-guided copying walks a whole region in one rule, and the free list and label counter are global. The word-for-word test would
-also have to give way to comparing read-back and counts.</p>
+<p><strong>Updated 2026-11-20.</strong> Measured first (<code>TELOMARE_IC_LOOP=prof</code>): a tic-tac-toe turn&rsquo;s
+critical path is about 1.6% of its 1.2&ndash;1.5 million interactions, so 4 cores could run it about 3.9 times faster
+and 8 about 7.5; fib21&rsquo;s is about 5.7%, and it is only about 36 pairs wide. Firing pairs in another order leaves
+every display the same but moves the count where guided copying runs (tic-tac-toe&rsquo;s game: 7,534,180 in the
+loop&rsquo;s order, 7,541,257&ndash;7,542,258 in others): a dup-closure copies what is built when it fires. So IC.bend&rsquo;s
+claim held for the rules but not for guided copying (its header now says so), and a threaded run cannot keep the one
+loop&rsquo;s count: which count a threaded run should print is the user&rsquo;s decision.</p>
+<p>The first round, <code>TELOMARE_IC_THREADS=N</code>: the same net and the same table (the rules printed a second time over
+the threads&rsquo; primitives); per-thread bags, free lists, runs of fresh agents, labels and fuel; and a rule takes, before it
+fires, the agents it writes that are not its own (its two, what an auxiliary wire connects them to, and a dup-closure&rsquo;s
+region), keeping them until another thread asks. What it shows is the one loop&rsquo;s (the IC&rsquo;s goldens on 4 threads,
+the corpus&rsquo;s meters on 2, 4 and 8), but it gains only where a run is wide: on delfos&rsquo;s 4 cores, the tic-tac-toe
+game&rsquo;s loop takes 97 ms on 4 threads against 114 ms in assembly and 142 ms in C, while narrow runs get slower (fib21:
+410 ms on 4 threads against 147 ms in assembly). Adjacent pairs share agents, so threads keep asking each other for them.
+The next step is linking as HVM2 does, an auxiliary wire as one cell each end fills by an atomic exchange, so that a rule
+never writes its neighbors.</p>
 
 <h3>N5: the GPU</h3>
 <p>Bend&rsquo;s own GPU targets are CUDA and Metal only. olimpo&rsquo;s RX 580 has no CUDA, and ROCm no longer supports it.

@@ -262,8 +262,12 @@ static void nt_val(Nt* x, u32 v) {
   x->vn += 1;
 }
 
+// The walk's steps, for TELOMARE_IC_LOOP=prof (below).
+static u64 np_region_jobs;
+
 static void nt_region(Nt* x, u32 l) {
   while (x->jn > 0) {
+    np_region_jobs += 1;
     x->jn -= 2;
     u32 s = x->js[x->jn];
     u32 p = x->js[x->jn + 1];
@@ -625,6 +629,1315 @@ static __attribute__((unused)) void nt_reduce(Nt* x) {
     }
     x->sp = top;
     nt_apply(x, r, n, i, m, j);
+  }
+}
+
+// How parallel a run is (P8 N4)
+// ----------------------------
+//
+// TELOMARE_IC_LOOP=prof runs C's loop, popping in TELOMARE_IC_ORDER's order
+// (lifo, the default, as nt_reduce; bottom: the stack's bottom entry,
+// swapped to the top; random: any, seeded by TELOMARE_IC_SEED), and keeps,
+// for every stacked pair, its generation: the pairs a run starts with are
+// generation 0, and a pair a rule makes is one past the pair the rule fired
+// (a pair Bend fires counts as a rule too). The deepest generation is the
+// run's critical path: no number of cores runs it in fewer rounds. At every
+// run's end (the next run's start, or exit) it prints, on stderr, the
+// interactions, the critical path, the guided copies and their walks, and
+// the rounds a level-by-level schedule takes on P cores (each generation's
+// pairs P at a time), an upper bound on a greedy schedule's. Only a
+// measurement: the order changes the count (guided copying), never what a
+// run shows.
+
+static u32* np_gen;            // per stack slot
+static u32  np_cap;
+static u64* np_hist;           // pairs fired per generation
+static u32  np_hcap;
+static u32  np_depth;          // deepest generation fired this run
+static u64  np_n, np_bend, np_calls, np_regions;
+static u32  np_last_fuel = 0xFFFFFFFFu, np_last_sp, np_in_run;
+static int  np_order = -1;     // 0 lifo, 1 bottom, 2 random
+static u64  np_rng = 88172645463325252ull;
+static u64  np_runs;
+
+static void np_need(u32 n) {
+  if (n > np_cap) {
+    u32 c = np_cap ? np_cap : 1024;
+    while (c < n) c *= 2;
+    np_gen = realloc(np_gen, c * sizeof(u32));
+    memset(np_gen + np_cap, 0, (c - np_cap) * sizeof(u32));
+    np_cap = c;
+  }
+}
+
+static void np_count(u32 g) {
+  if (g >= np_hcap) {
+    u32 c = np_hcap ? np_hcap : 1024;
+    while (c <= g) c *= 2;
+    np_hist = realloc(np_hist, c * sizeof(u64));
+    memset(np_hist + np_hcap, 0, (c - np_hcap) * sizeof(u64));
+    np_hcap = c;
+  }
+  np_hist[g] += 1;
+  if (g + 1 > np_depth) np_depth = g + 1;
+}
+
+static void np_flush(void) {
+  if (np_n == 0 && np_bend == 0) return;
+  u64 rounds[4] = {0, 0, 0, 0};
+  const u64 ps[4] = {2, 4, 8, 64};
+  u64 wmax = 0, wide = 0;
+  for (u32 g = 0; g < np_depth; g += 1) {
+    u64 w = np_hist[g];
+    if (w > wmax) wmax = w;
+    if (w >= 8) wide += w;
+    for (int k = 0; k < 4; k += 1) rounds[k] += (w + ps[k] - 1) / ps[k];
+    np_hist[g] = 0;
+  }
+  u64 t1 = np_n + np_bend;
+  fprintf(stderr, "ic prof run %llu: interactions %llu (bend %llu), calls %llu, critical path %u, "
+          "most at once %llu, in rounds of 8 or more %.1f%%, regions %llu (%llu walk steps); "
+          "speedup bound P=2 %.2f, P=4 %.2f, P=8 %.2f, P=64 %.2f, unbounded %.2f\n",
+          (unsigned long long)np_runs, (unsigned long long)t1, (unsigned long long)np_bend,
+          (unsigned long long)np_calls, np_depth, (unsigned long long)wmax,
+          t1 ? 100.0 * wide / t1 : 0.0, (unsigned long long)np_regions, (unsigned long long)np_region_jobs,
+          rounds[0] ? (double)t1 / rounds[0] : 0, rounds[1] ? (double)t1 / rounds[1] : 0,
+          rounds[2] ? (double)t1 / rounds[2] : 0, rounds[3] ? (double)t1 / rounds[3] : 0,
+          np_depth ? (double)t1 / np_depth : 0);
+  np_n = np_bend = np_calls = np_region_jobs = np_regions = 0;
+  np_depth = 0;
+  np_runs += 1;
+}
+
+static u64 np_rand(void) {
+  np_rng ^= np_rng << 13;
+  np_rng ^= np_rng >> 7;
+  np_rng ^= np_rng << 17;
+  return np_rng;
+}
+
+static void np_swap(Nt* x, u32 r, u32 top) {
+  u32 a = x->m[r * 8 + 6], b = x->m[r * 8 + 7], g = np_gen[r];
+  x->m[r * 8 + 6] = x->m[top * 8 + 6];
+  x->m[r * 8 + 7] = x->m[top * 8 + 7];
+  np_gen[r] = np_gen[top];
+  x->m[top * 8 + 6] = a;
+  x->m[top * 8 + 7] = b;
+  np_gen[top] = g;
+}
+
+static void nt_reduce_prof(Nt* x) {
+  if (np_order < 0) {
+    const char* o = getenv("TELOMARE_IC_ORDER");
+    np_order = o == NULL ? 0 : strcmp(o, "bottom") == 0 ? 1 : strcmp(o, "random") == 0 ? 2 : 0;
+    const char* s = getenv("TELOMARE_IC_SEED");
+    if (s != NULL) np_rng = strtoull(s, NULL, 10) * 2654435761ull + 1;
+    atexit(np_flush);
+  }
+  np_need(x->sp + 1);
+  if (x->fuel > np_last_fuel || !np_in_run) {
+    // a new run: its pairs are generation 0
+    np_flush();
+    for (u32 k = 0; k < x->sp; k += 1) np_gen[k] = 0;
+    np_in_run = 1;
+  } else if (np_last_sp > 0) {
+    // Bend fired the pair C left on top (or found it stale): what it stacked
+    // is one past it
+    u32 bg = np_gen[np_last_sp - 1];
+    for (u32 k = np_last_sp - 1; k < x->sp; k += 1) np_gen[k] = bg + 1;
+    if (x->fuel < np_last_fuel) {
+      np_bend += 1;
+      np_count(bg);
+    }
+  }
+  np_calls += 1;
+  while (x->err == 0 && x->sp != 0) {
+    u32 top = x->sp - 1;
+    if (np_order == 1) np_swap(x, 0, top);
+    else if (np_order == 2) np_swap(x, (u32)(np_rand() % x->sp), top);
+    u32 a   = x->m[top * 8 + 6];
+    u32 b   = x->m[top * 8 + 7];
+    u32 ka  = x->m[a * 8];
+    u32 kb  = x->m[b * 8];
+    if (ka == 0 || kb == 0 || x->m[a * 8 + 1] != b * 4 || x->m[b * 8 + 1] != a * 4) {
+      x->sp = top;
+      continue;
+    }
+    if (ka >= NT_KINDS || kb >= NT_KINDS) {
+      break;
+    }
+    u32 n = a;
+    u32 m = b;
+    u8  r = nt_rule[ka][kb];
+    if (r == NT_NONE) {
+      r = nt_rule[kb][ka];
+      n = b;
+      m = a;
+    }
+    if (r == NT_NONE || r == NT_BEND) {
+      break;
+    }
+    NtI i = nt_info(x, n);
+    NtI j = nt_info(x, m);
+    if (r == NT_APPLY_REF && nt_limit(j.b)) {
+      break;
+    }
+    u32 g = np_gen[top];
+    x->sp = top;
+    if (r == NT_DUP_PLANNED && nt_plan_of(x, j.p1) != 0) np_regions += 1;
+    nt_apply(x, r, n, i, m, j);
+    np_n += 1;
+    np_count(g);
+    np_need(x->sp + 1);
+    for (u32 k = top; k < x->sp; k += 1) np_gen[k] = g + 1;
+  }
+  np_last_fuel = x->fuel;
+  np_last_sp = x->sp;
+}
+
+// Many cores (P8 N4)
+// ------------------
+//
+// With TELOMARE_IC_THREADS=N (1 to NTP_MAX), the pairs fire on N threads:
+// this one and N - 1 workers, made at the first such call, that wait
+// between calls (N = 1 measures what the threads' bookkeeping costs).
+// Unset, nothing here runs.
+//
+// The net is C's, the rules are the same table's (printed again below over
+// the threads' primitives). A thread keeps its own pairs, free list, run of
+// fresh agents, labels and share of the fuel. Before a rule fires, the
+// thread takes what the rule reads or writes of the net that is not its
+// own: the pair's two agents, what their auxiliary ports are wired to, and
+// for guided copying the whole region it copies and the agents at its
+// frontier. An agent's owner is in its word 7 (a stack word in C's loop,
+// unused here: the pairs are in the threads' bags), with the owner's epoch;
+// a thread keeps what it took, so most rules find their agents its own
+// already and take nothing, and lets go of everything at once by moving to
+// its next epoch, between rules, when it has no pair left. When an agent is
+// another's, the thread asks for it and fires the pair later; the other lets
+// go of that agent between its rules (of everything, when two ask at once).
+// Missing, a thread lets go of what it took for the pair, and of everything
+// when the other thread comes first (a lower number): so of two threads that
+// each have what the other wants, one gets on. The agents a thread makes are its own, and no other can reach
+// them but through what it has. The pairs a rule makes go to the thread's
+// own bag; a thread with none takes from the pairs the others give away
+// when someone is hungry. When no thread has a pair, the call ends.
+//
+// What stays as on one thread: a pair left to Bend is set aside, and handed
+// back stacked when the call ends, for Bend to fire as before. When a
+// thread finds the fuel gone, every thread stops and the rest of the call
+// runs on the one loop, with the fuel that is left, so a run dies of fuel as
+// it does there. Growing the net stops every other thread first.
+//
+// What is not: the order pairs fire in. The displays do not depend on it,
+// but the count does, through guided copying: a dup-closure copies what is
+// materialized when it fires, and what is still being built becomes a
+// frontier Dup, copied pair by pair later. So a threaded run's count can be
+// a little more or less than C's (tictactoe's game: about 0.1% more), and
+// can change from run to run. HANDOFF.md, P8, N4.
+
+#include <pthread.h>
+
+// TELOMARE_IC_REPORT, set: every call's loop, timed, on stderr (the
+// threads' with what they did).
+static bool nt_report(void) {
+  static int r = -1;
+  if (r < 0) {
+    r = getenv("TELOMARE_IC_REPORT") != NULL;
+  }
+  return r;
+}
+
+#define NTP_MAX    64   // ids 1 to 64 fit NTP_IDB bits
+#define NTP_CHUNK  4096  // fresh agents a thread takes at a time
+#define NTP_LABELS 65536 // and labels
+#define NTP_FUEL   4096  // and fuel
+#define NTP_GIVE   16    // the fewest pairs a thread gives half of
+
+typedef struct NtpSh NtpSh;
+
+// A thread's epoch, the agent another thread asks it for (0: none), and
+// whether two asked at once; word 7 of an agent it has is
+// (epoch << NTP_IDB) | id.
+#define NTP_IDB 7
+#define NTP_IDM 127u
+#define NTP_EPM ((1u << (32 - NTP_IDB)) - 1)
+
+typedef struct {
+  _Alignas(64) _Atomic u32 epoch;
+  _Atomic u32 want;
+  _Atomic u32 req;
+} NtpOwn;
+
+typedef struct {
+  _Alignas(64) u32* m;   // the agents' words, as C's loop has them
+  u32*   t;              // the templates (only read here)
+  NtpSh* sh;
+  u32    id;             // 1 + the thread's number: a lock's owner
+  u32    free, ftail;    // own free list, and its last agent
+  u32    bump, bend;     // own run of fresh agents [bump, bend)
+  u32    lab, lend;      // own labels [lab, lend)
+  u32    fuel;           // own share
+  u32    err, why;
+  u32*   js;             // guided copying's jobs and copies, as C's
+  u32    jn, jcap;
+  u32*   vs;
+  u32    vn, vcap;
+  u32*   map;            // instantiation's scratch (C's is in the templates)
+  u32    mcap;
+  u32*   bag;            // own pairs, two words each: [bh, bn) of them
+  u32    bh, bn, bcap;
+  u32    mine;           // what word 7 holds of an agent this thread has
+  u32*   got;            // the agents taken for this pair, until it fires
+  u32    gn, gcap;
+  u32    blocker;        // the thread that had what it missed
+  u64    rng;
+  u32    backoff;
+  u64    fired, misses, stale, mpair, maux, mregion, gives;
+  char   pad[64];
+} Ntp;
+
+// What every thread reads at every pair shares a line; what is written often
+// has a line of its own.
+struct NtpSh {
+  _Alignas(64) _Atomic u32 bump;  // next agent no thread has
+  _Alignas(64) _Atomic u32 label;
+  _Alignas(64) _Atomic u32 fuel;  // what no thread has taken
+  _Alignas(64) _Atomic u32 grow;  // a thread grows the net
+  _Atomic u32     stop;    // a rule failed
+  _Atomic u32     dry;     // a thread found the fuel gone
+  _Atomic u32     done;
+  _Atomic u32     hungry;  // threads with no pair
+  _Atomic u32     pool_n;
+  _Alignas(64) _Atomic u32 parked; // threads waiting for a grow
+  _Atomic u32     active;  // threads still in the call
+  _Alignas(64) Nt* x;      // the net, and the Env it grows in
+  u32             n;       // threads in this call
+  pthread_mutex_t mu;      // the pool, idle, Bend's pairs
+  u32*            pool;    // pairs given away, two words each
+  u32             pn, pcap;
+  u32             idle;
+  u32*            bp;      // pairs left to Bend
+  u32             bpn, bpcap;
+  Ntp             ts[NTP_MAX];
+  NtpOwn          own[NTP_MAX + 1];   // by id
+};
+
+static NtpSh ntp_sh = {.mu = PTHREAD_MUTEX_INITIALIZER};
+
+static inline void ntp_pause(void) {
+#if defined(__x86_64__) || defined(__i386__)
+  __builtin_ia32_pause();
+#endif
+}
+
+static __attribute__((noinline)) void ntp_more(u32** a, u32* cap, u32 need) {
+  u32 c = *cap ? *cap : 256;
+  while (c < need) {
+    c *= 2;
+  }
+  *a   = realloc(*a, (u64)c * sizeof(u32));
+  *cap = c;
+}
+
+static inline void ntp_room(u32** a, u32* cap, u32 need) {
+  if (need > *cap) {
+    ntp_more(a, cap, need);
+  }
+}
+
+// Growing: every other thread still in the call parks first, wherever it
+// is (between rules, or in a rule wanting room too); the net is grown as
+// C's grows, and every thread's view of it moves.
+static void ntp_park(Ntp* x) {
+  NtpSh* sh = x->sh;
+  atomic_fetch_add(&sh->parked, 1);
+  while (atomic_load_explicit(&sh->grow, memory_order_acquire)) {
+    ntp_pause();
+  }
+  atomic_fetch_sub(&sh->parked, 1);
+}
+
+static __attribute__((noinline)) void ntp_grow(Ntp* x) {
+  NtpSh* sh = x->sh;
+  for (;;) {
+    if (atomic_load(&sh->grow)) {
+      // another thread grows it: wait, then look again
+      ntp_park(x);
+      return;
+    }
+    // a grow before this one is over when its threads have all left it
+    if (atomic_load(&sh->parked) == 0) {
+      u32 no = 0;
+      if (atomic_compare_exchange_strong(&sh->grow, &no, 1)) {
+        break;
+      }
+    }
+    ntp_pause();
+  }
+  while (atomic_load(&sh->parked) + 1 != atomic_load(&sh->active)) {
+    ntp_pause();
+  }
+  nt_grow(sh->x);
+  for (u32 k = 0; k < sh->n; k += 1) {
+    sh->ts[k].m = sh->x->m;
+  }
+  atomic_store_explicit(&sh->grow, 0, memory_order_release);
+}
+
+// A run of fresh agents, growing the net when there are none left.
+static __attribute__((noinline)) void ntp_claim(Ntp* x) {
+  NtpSh* sh = x->sh;
+  for (;;) {
+    u32 b = atomic_load(&sh->bump);
+    if ((u64)b + NTP_CHUNK <= sh->x->cap) {
+      if (atomic_compare_exchange_weak(&sh->bump, &b, b + NTP_CHUNK)) {
+        x->bump = b;
+        x->bend = b + NTP_CHUNK;
+        return;
+      }
+    } else {
+      ntp_grow(x);
+    }
+  }
+}
+
+// An agent this thread makes is its own: no other can reach it yet.
+static inline u32 ntp_alloc(Ntp* x, u32 k, u32 a, u32 b) {
+  u32 id;
+  if (x->free != 0) {
+    id      = x->free;
+    x->free = x->m[id * 8 + 1];
+    if (x->free == 0) {
+      x->ftail = 0;
+    }
+  } else {
+    if (x->bump == x->bend) {
+      ntp_claim(x);
+    }
+    id = x->bump;
+    x->bump += 1;
+  }
+  x->m[id * 8]     = k;
+  x->m[id * 8 + 4] = a;
+  x->m[id * 8 + 5] = b;
+  x->m[id * 8 + 7] = x->mine;
+  return id;
+}
+
+// The agent stays this thread's; this thread alone reuses it.
+static inline void ntp_delete(Ntp* x, u32 n) {
+  x->m[n * 8 + 1] = x->free;
+  x->m[n * 8]     = 0;
+  if (x->free == 0) {
+    x->ftail = n;
+  }
+  x->free = n;
+}
+
+static inline void ntp_del2(Ntp* x, u32 n, u32 m) {
+  ntp_delete(x, n);
+  ntp_delete(x, m);
+}
+
+static __attribute__((noinline)) void ntp_compact(Ntp* x) {
+  memmove(x->bag, x->bag + 2 * x->bh, (u64)(x->bn - x->bh) * 2 * sizeof(u32));
+  x->bn -= x->bh;
+  x->bh = 0;
+}
+
+static inline void ntp_push(Ntp* x, u32 a, u32 b) {
+  if (2 * (x->bn + 1) > x->bcap && x->bh > 0) {
+    ntp_compact(x);
+  }
+  ntp_room(&x->bag, &x->bcap, 2 * (x->bn + 1));
+  x->bag[2 * x->bn]     = a;
+  x->bag[2 * x->bn + 1] = b;
+  x->bn += 1;
+}
+
+static inline void ntp_connect(Ntp* x, u32 p, u32 q) {
+  x->m[NT_IDX(p)] = q;
+  x->m[NT_IDX(q)] = p;
+  if ((p & 3) == 0 && (q & 3) == 0) {
+    u32 a = p >> 2;
+    u32 b = q >> 2;
+    if (x->m[a * 8] > 2 && x->m[b * 8] > 2) {
+      ntp_push(x, a, b);
+    }
+  }
+}
+
+// Every rule spends once, and the loop made sure there is fuel for it.
+static inline void ntp_spend(Ntp* x) {
+  x->fuel -= 1;
+}
+
+static inline void ntp_fail(Ntp* x, u32 why) {
+  x->err = 2;
+  x->why = why;
+  atomic_store(&x->sh->stop, 1);
+}
+
+// l labels in a row, from the thread's own range.
+static inline u32 ntp_labels(Ntp* x, u32 l) {
+  if (x->lend - x->lab < l) {
+    u32 c   = l > NTP_LABELS ? l : NTP_LABELS;
+    x->lab  = atomic_fetch_add(&x->sh->label, c);
+    x->lend = x->lab + c;
+  }
+  u32 base = x->lab;
+  x->lab += l;
+  return base;
+}
+
+static inline u32 ntp_fresh(Ntp* x) {
+  return ntp_labels(x, 1);
+}
+
+static inline u32 ntp_tr(Ntp* x, u32 p, u32 e, u32 env, u32 res) {
+  if ((p >> 2) == e) {
+    return (p & 3) == 0 ? env : res;
+  }
+  return x->map[p >> 2] * 4 + (p & 3);
+}
+
+static void ntp_instantiate(Ntp* x, u32 tid, u32 env, u32 res) {
+  u32* t   = x->t;
+  u32 off  = t[2 + tid];
+  u32 k    = t[off];
+  u32 e    = t[off + 1];
+  u32 l    = t[off + 2];
+  u32 w    = t[off + 3];
+  u32 base = ntp_labels(x, l);
+  ntp_room(&x->map, &x->mcap, k);
+  for (u32 i = 0; i < k; i += 1) {
+    if (i != e) {
+      u32 at = off + 4 + 3 * i;
+      u32 kk = t[at];
+      x->map[i] = ntp_alloc(x, kk, kk == NT_DUP ? t[at + 1] + base : t[at + 1], t[at + 2]);
+    }
+  }
+  u32 at = off + 4 + 3 * k;
+  for (u32 j = 0; j < w; j += 1, at += 2) {
+    u32 p = ntp_tr(x, t[at], e, env, res);
+    u32 q = ntp_tr(x, t[at + 1], e, env, res);
+    ntp_connect(x, p, q);
+  }
+}
+
+static inline void ntp_job(Ntp* x, u32 s, u32 p) {
+  ntp_room(&x->js, &x->jcap, x->jn + 2);
+  x->js[x->jn]     = s;
+  x->js[x->jn + 1] = p;
+  x->jn += 2;
+}
+
+static inline void ntp_val(Ntp* x, u32 v) {
+  ntp_room(&x->vs, &x->vcap, x->vn + 1);
+  x->vs[x->vn] = v;
+  x->vn += 1;
+}
+
+// C's nt_region, on the thread's own stacks, over agents it has taken.
+static void ntp_region(Ntp* x, u32 l) {
+  while (x->jn > 0) {
+    x->jn -= 2;
+    u32 s = x->js[x->jn];
+    u32 p = x->js[x->jn + 1];
+    if (s == NT_JOB_PAIR) {
+      if (x->vn < 4) {
+        ntp_fail(x, NT_WHY_PAIR);
+        x->jn = 0;
+        return;
+      }
+      u32 b1 = x->vs[x->vn - 1];
+      u32 b2 = x->vs[x->vn - 2];
+      u32 a1 = x->vs[x->vn - 3];
+      u32 a2 = x->vs[x->vn - 4];
+      x->vn -= 4;
+      u32 p1 = ntp_alloc(x, NT_PAIR, 0, 0);
+      u32 p2 = ntp_alloc(x, NT_PAIR, 0, 0);
+      ntp_connect(x, p1 * 4 + 1, a1);
+      ntp_connect(x, p1 * 4 + 2, b1);
+      ntp_connect(x, p2 * 4 + 1, a2);
+      ntp_connect(x, p2 * 4 + 2, b2);
+      ntp_val(x, p2 * 4);
+      ntp_val(x, p1 * 4);
+      continue;
+    }
+    u32 tag = x->t[s];
+    u32 n   = p >> 2;
+    u32 k   = NT_K(x, n);
+    bool material = (p & 3) == 0;
+    if (material && (k == NT_CONST || (tag == 1 && k == NT_ZERO) || (tag == 2 && k == NT_REF))) {
+      u32 a = NT_A(x, n);
+      u32 b = NT_B(x, n);
+      ntp_delete(x, n);
+      u32 c1 = ntp_alloc(x, k, a, b);
+      u32 c2 = ntp_alloc(x, k, a, b);
+      ntp_val(x, c2 * 4);
+      ntp_val(x, c1 * 4);
+    } else if (material && k == NT_PAIR && (tag == 1 || tag == 4)) {
+      u32 s1 = tag == 1 ? s : s + 2;
+      u32 s2 = tag == 1 ? s : x->t[s + 1];
+      u32 q1 = NT_P1(x, n);
+      u32 q2 = NT_P2(x, n);
+      ntp_delete(x, n);
+      ntp_job(x, NT_JOB_PAIR, 0);
+      ntp_job(x, s2, q2);
+      ntp_job(x, s1, q1);
+    } else {
+      u32 d = ntp_alloc(x, NT_DUP, l, 0);
+      ntp_connect(x, d * 4, p);
+      ntp_val(x, d * 4 + 2);
+      ntp_val(x, d * 4 + 1);
+    }
+  }
+}
+
+static void ntp_dup_closure(Ntp* x, u32 s, u32 n, NtI i, u32 m) {
+  ntp_spend(x);
+  ntp_delete(x, n);
+  x->jn = 0;
+  x->vn = 0;
+  ntp_job(x, s, m * 4);
+  ntp_region(x, i.a);
+  if (x->vn < 2) {
+    ntp_fail(x, NT_WHY_COPIES);
+    return;
+  }
+  u32 c1 = x->vs[x->vn - 1];
+  u32 c2 = x->vs[x->vn - 2];
+  ntp_connect(x, c1, i.p1);
+  ntp_connect(x, c2, i.p2);
+}
+
+static inline u32 ntp_const_node(Ntp* x, u32 w) {
+  return w == 0 ? ntp_alloc(x, NT_ZERO, 0, 0) : ntp_alloc(x, NT_CONST, w, 0);
+}
+
+static inline u32 ntp_plan_of(Ntp* x, u32 p) {
+  u32 h = p >> 2;
+  if ((p & 3) == 0 && NT_K(x, h) == NT_REF) {
+    return x->t[2 + x->t[0] + NT_A(x, h)];
+  }
+  return 0;
+}
+
+static inline NtI ntp_info(Ntp* x, u32 n) {
+  NtI i = {NT_K(x, n), NT_A(x, n), NT_B(x, n), NT_P1(x, n), NT_P2(x, n)};
+  return i;
+}
+
+// <generated rules-par>
+static const u8 ntp_aux[NT_KINDS] = {[NT_ROOT] = 0, [NT_EXT] = 1, [NT_ERA] = 0, [NT_ZERO] = 0, [NT_GATE] = 0, [NT_CONST] = 0, [NT_REF] = 0, [NT_PAIR] = 2, [NT_ABORTED] = 1, [NT_DUP] = 2, [NT_SPLIT] = 2, [NT_SETENV] = 1, [NT_APPLY] = 2, [NT_SCRUT] = 1, [NT_LEFT] = 1, [NT_RIGHT] = 1, [NT_STUCK] = 0, };
+
+static void ntp_dup_pair(Ntp* x, u32 n, NtI i, u32 m, NtI j) {
+  ntp_spend(x);
+  ntp_del2(x, n, m);
+  u32 p1 = ntp_alloc(x, NT_PAIR, 0, 0);
+  u32 p2 = ntp_alloc(x, NT_PAIR, 0, 0);
+  u32 dl = ntp_alloc(x, NT_DUP, i.a, 0);
+  u32 dr = ntp_alloc(x, NT_DUP, i.a, 0);
+  ntp_connect(x, dl * 4, j.p1);
+  ntp_connect(x, dr * 4, j.p2);
+  ntp_connect(x, p1 * 4 + 1, dl * 4 + 1);
+  ntp_connect(x, p1 * 4 + 2, dr * 4 + 1);
+  ntp_connect(x, p2 * 4 + 1, dl * 4 + 2);
+  ntp_connect(x, p2 * 4 + 2, dr * 4 + 2);
+  ntp_connect(x, p1 * 4, i.p1);
+  ntp_connect(x, p2 * 4, i.p2);
+}
+
+// Inlined into its one caller: passed on the stack, the two infos cost a
+// store-forwarding stall each (P8 N2: 15% of a run).
+static inline __attribute__((always_inline)) void ntp_apply(Ntp* x, u8 r, u32 n, NtI i, u32 m, NtI j) {
+  switch (r) {
+    case NT_SETENV_PAIR: {
+      ntp_spend(x);
+      ntp_del2(x, n, m);
+      u32 ap = ntp_alloc(x, NT_APPLY, 0, 0);
+      ntp_connect(x, ap * 4, j.p1);
+      ntp_connect(x, ap * 4 + 1, j.p2);
+      ntp_connect(x, ap * 4 + 2, i.p1);
+      return;
+    }
+    case NT_PASS: {
+      ntp_spend(x);
+      ntp_delete(x, n);
+      ntp_connect(x, m * 4, i.p1);
+      return;
+    }
+    case NT_APPLY_REF: {
+      ntp_spend(x);
+      ntp_del2(x, n, m);
+      ntp_instantiate(x, j.a, i.p1, i.p2);
+      return;
+    }
+    case NT_AWAIT_GATE: {
+      ntp_spend(x);
+      ntp_del2(x, n, m);
+      u32 sc = ntp_alloc(x, NT_SCRUT, 0, 0);
+      ntp_connect(x, sc * 4, i.p1);
+      ntp_connect(x, sc * 4 + 1, i.p2);
+      return;
+    }
+    case NT_PASS_APP: {
+      ntp_spend(x);
+      ntp_delete(x, n);
+      u32 e = ntp_alloc(x, NT_ERA, 0, 0);
+      ntp_connect(x, e * 4, i.p1);
+      ntp_connect(x, m * 4, i.p2);
+      return;
+    }
+    case NT_SELECT_GATE: {
+      ntp_spend(x);
+      ntp_del2(x, n, m);
+      u32 sel = ntp_alloc(x, NT_REF, 0, 4294967294u);
+      ntp_connect(x, sel * 4, i.p1);
+      return;
+    }
+    case NT_SCRUT_PAIR: {
+      ntp_spend(x);
+      ntp_del2(x, n, m);
+      u32 el = ntp_alloc(x, NT_ERA, 0, 0);
+      u32 er = ntp_alloc(x, NT_ERA, 0, 0);
+      ntp_connect(x, el * 4, j.p1);
+      ntp_connect(x, er * 4, j.p2);
+      u32 sel = ntp_alloc(x, NT_REF, 1, 4294967293u);
+      ntp_connect(x, sel * 4, i.p1);
+      return;
+    }
+    case NT_PROJECT_LEFT: {
+      ntp_spend(x);
+      ntp_del2(x, n, m);
+      u32 e = ntp_alloc(x, NT_ERA, 0, 0);
+      ntp_connect(x, e * 4, j.p2);
+      ntp_connect(x, j.p1, i.p1);
+      return;
+    }
+    case NT_PROJECT_RIGHT: {
+      ntp_spend(x);
+      ntp_del2(x, n, m);
+      u32 e = ntp_alloc(x, NT_ERA, 0, 0);
+      ntp_connect(x, e * 4, j.p1);
+      ntp_connect(x, j.p2, i.p1);
+      return;
+    }
+    case NT_SPLIT_PAIR: {
+      ntp_spend(x);
+      ntp_del2(x, n, m);
+      ntp_connect(x, j.p1, i.p1);
+      ntp_connect(x, j.p2, i.p2);
+      return;
+    }
+    case NT_SPLIT_ZERO: {
+      ntp_spend(x);
+      ntp_del2(x, n, m);
+      u32 c1 = ntp_alloc(x, NT_ZERO, 0, 0);
+      u32 c2 = ntp_alloc(x, NT_ZERO, 0, 0);
+      ntp_connect(x, c1 * 4, i.p1);
+      ntp_connect(x, c2 * 4, i.p2);
+      return;
+    }
+    case NT_SPLIT_ABORTED: {
+      ntp_spend(x);
+      ntp_del2(x, n, m);
+      u32 l = ntp_fresh(x);
+      u32 dm = ntp_alloc(x, NT_DUP, l, 0);
+      ntp_connect(x, dm * 4, j.p1);
+      u32 a1 = ntp_alloc(x, NT_ABORTED, j.a, 0);
+      u32 a2 = ntp_alloc(x, NT_ABORTED, j.a, 0);
+      ntp_connect(x, a1 * 4 + 1, dm * 4 + 1);
+      ntp_connect(x, a1 * 4, i.p1);
+      ntp_connect(x, a2 * 4 + 1, dm * 4 + 2);
+      ntp_connect(x, a2 * 4, i.p2);
+      return;
+    }
+    case NT_SPLIT_STUCK: {
+      ntp_spend(x);
+      ntp_del2(x, n, m);
+      u32 c1 = ntp_alloc(x, NT_STUCK, j.a, 0);
+      u32 c2 = ntp_alloc(x, NT_STUCK, j.a, 0);
+      ntp_connect(x, c1 * 4, i.p1);
+      ntp_connect(x, c2 * 4, i.p2);
+      return;
+    }
+    case NT_ERA_PAIR: {
+      ntp_spend(x);
+      ntp_del2(x, n, m);
+      u32 el = ntp_alloc(x, NT_ERA, 0, 0);
+      u32 er = ntp_alloc(x, NT_ERA, 0, 0);
+      ntp_connect(x, el * 4, j.p1);
+      ntp_connect(x, er * 4, j.p2);
+      return;
+    }
+    case NT_ERA_ABORTED: {
+      ntp_spend(x);
+      ntp_del2(x, n, m);
+      u32 e = ntp_alloc(x, NT_ERA, 0, 0);
+      ntp_connect(x, e * 4, j.p1);
+      return;
+    }
+    case NT_ERA_LEAF: {
+      ntp_spend(x);
+      ntp_del2(x, n, m);
+      return;
+    }
+    case NT_DUP_PLANNED: {
+      u32 s = ntp_plan_of(x, j.p1);
+      if (s == 0) {
+        ntp_dup_pair(x, n, i, m, j);
+      } else {
+        ntp_dup_closure(x, s, n, i, m);
+      }
+      return;
+    }
+    case NT_DUP_ABORTED: {
+      ntp_spend(x);
+      ntp_del2(x, n, m);
+      u32 a1 = ntp_alloc(x, NT_ABORTED, j.a, 0);
+      u32 a2 = ntp_alloc(x, NT_ABORTED, j.a, 0);
+      u32 dm = ntp_alloc(x, NT_DUP, i.a, 0);
+      ntp_alloc(x, NT_ZERO, 0, 0);
+      ntp_connect(x, dm * 4, j.p1);
+      ntp_connect(x, a1 * 4 + 1, dm * 4 + 1);
+      ntp_connect(x, a2 * 4 + 1, dm * 4 + 2);
+      ntp_connect(x, a1 * 4, i.p1);
+      ntp_connect(x, a2 * 4, i.p2);
+      return;
+    }
+    case NT_DUP_DUP: {
+      ntp_spend(x);
+      ntp_del2(x, n, m);
+      if (i.a == j.a) {
+        ntp_connect(x, i.p1, j.p1);
+        ntp_connect(x, i.p2, j.p2);
+      } else {
+        u32 m1 = ntp_alloc(x, NT_DUP, j.a, 0);
+        u32 m2 = ntp_alloc(x, NT_DUP, j.a, 0);
+        u32 n1 = ntp_alloc(x, NT_DUP, i.a, 0);
+        u32 n2 = ntp_alloc(x, NT_DUP, i.a, 0);
+        ntp_connect(x, m1 * 4, i.p1);
+        ntp_connect(x, m2 * 4, i.p2);
+        ntp_connect(x, n1 * 4, j.p1);
+        ntp_connect(x, n2 * 4, j.p2);
+        ntp_connect(x, m1 * 4 + 1, n1 * 4 + 1);
+        ntp_connect(x, m1 * 4 + 2, n2 * 4 + 1);
+        ntp_connect(x, m2 * 4 + 1, n1 * 4 + 2);
+        ntp_connect(x, m2 * 4 + 2, n2 * 4 + 2);
+      }
+      return;
+    }
+    case NT_DUP_LEAF: {
+      ntp_spend(x);
+      ntp_del2(x, n, m);
+      u32 c1 = ntp_alloc(x, j.k, j.a, j.b);
+      u32 c2 = ntp_alloc(x, j.k, j.a, j.b);
+      ntp_connect(x, c1 * 4, i.p1);
+      ntp_connect(x, c2 * 4, i.p2);
+      return;
+    }
+    case NT_OPEN: {
+      ntp_spend(x);
+      ntp_delete(x, m);
+      u32 v = ntp_alloc(x, NT_PAIR, 0, 0);
+      u32 cl = ntp_const_node(x, x->t[j.a]);
+      u32 cr = ntp_const_node(x, x->t[j.a + 1]);
+      ntp_connect(x, v * 4 + 1, cl * 4);
+      ntp_connect(x, v * 4 + 2, cr * 4);
+      ntp_connect(x, v * 4, n * 4);
+      return;
+    }
+  }
+}
+// </generated>
+
+// Owning
+// ------
+
+// Everything this thread has, let go of at once (between rules only): what
+// it wrote is seen by whoever sees the new epoch.
+static void ntp_let_go(Ntp* x) {
+  NtpOwn* o = &x->sh->own[x->id];
+  u32 e = (atomic_load_explicit(&o->epoch, memory_order_relaxed) + 1) & NTP_EPM;
+  e = e == 0 ? 1 : e;
+  atomic_store_explicit(&o->epoch, e, memory_order_release);
+  x->mine = (e << NTP_IDB) | x->id;
+}
+
+// Agent a, taken: free (0, or its owner's epoch is past), or this thread's
+// already. Another's now: ask for it.
+static __attribute__((noinline)) bool ntp_take_slow(Ntp* x, u32 a) {
+  u32* p = &x->m[a * 8 + 7];
+  u32 w  = __atomic_load_n(p, __ATOMIC_ACQUIRE);
+  for (;;) {
+    if (w == x->mine) {
+      return true;
+    }
+    if (w != 0) {
+      u32 o = w & NTP_IDM;
+      if (o != x->id && (w >> NTP_IDB) == atomic_load_explicit(&x->sh->own[o].epoch, memory_order_acquire)) {
+        if (atomic_exchange_explicit(&x->sh->own[o].want, a, memory_order_relaxed) != 0) {
+          atomic_store_explicit(&x->sh->own[o].req, 1, memory_order_relaxed);
+        }
+        x->blocker = o;
+        return false;
+      }
+    }
+    if (__atomic_compare_exchange_n(p, &w, x->mine, false, __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE)) {
+      ntp_room(&x->got, &x->gcap, x->gn + 1);
+      x->got[x->gn] = a;
+      x->gn += 1;
+      return true;
+    }
+  }
+}
+
+static inline bool ntp_take(Ntp* x, u32 a) {
+  return x->m[a * 8 + 7] == x->mine || ntp_take_slow(x, a);
+}
+
+// The agents agent n's auxiliary ports are wired to by theirs. One whose
+// principal port faces n is in no pair and in no other region, and only
+// n's rule ever writes that port's word: it needs not be taken.
+static inline bool ntp_take_aux(Ntp* x, u32 n) {
+  u32 k = NT_K(x, n);
+  for (u32 s = 1; s <= ntp_aux[k]; s += 1) {
+    u32 q = x->m[n * 8 + 1 + s];
+    if ((q & 3) != 0 && !ntp_take(x, q >> 2)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// The region guided copying would copy from m * 4 by shape s, and the
+// agents at its frontier by an auxiliary port: the walk of ntp_region,
+// reading only. (An agent at the frontier by its principal port is as a
+// neighbor above; a material agent's kind is stable, as nothing but this
+// rule can reach it by that port.)
+static bool ntp_take_region(Ntp* x, u32 s, u32 m) {
+  x->jn = 0;
+  ntp_job(x, s, m * 4);
+  while (x->jn > 0) {
+    x->jn -= 2;
+    u32 js = x->js[x->jn];
+    u32 p  = x->js[x->jn + 1];
+    u32 n  = p >> 2;
+    u32 tag = x->t[js];
+    bool material = (p & 3) == 0;
+    u32 k   = material ? NT_K(x, n) : 0;
+    bool pair = material && k == NT_PAIR && (tag == 1 || tag == 4);
+    bool copied = pair || (material && (k == NT_CONST || (tag == 1 && k == NT_ZERO) || (tag == 2 && k == NT_REF)));
+    if ((copied || !material) && !ntp_take(x, n)) {
+      x->jn = 0;
+      return false;
+    }
+    if (pair) {
+      u32 s1 = tag == 1 ? js : js + 2;
+      u32 s2 = tag == 1 ? js : x->t[js + 1];
+      ntp_job(x, s2, NT_P2(x, n));
+      ntp_job(x, s1, NT_P1(x, n));
+    }
+  }
+  return true;
+}
+
+// The loop
+// --------
+
+static void ntp_bend(Ntp* x, u32 a, u32 b) {
+  NtpSh* sh = x->sh;
+  pthread_mutex_lock(&sh->mu);
+  ntp_room(&sh->bp, &sh->bpcap, 2 * (sh->bpn + 1));
+  sh->bp[2 * sh->bpn]     = a;
+  sh->bp[2 * sh->bpn + 1] = b;
+  sh->bpn += 1;
+  pthread_mutex_unlock(&sh->mu);
+}
+
+// A pair with an agent another thread has: under the others, and tried
+// again later.
+static void ntp_miss(Ntp* x, u32 a, u32 b) {
+  x->misses += 1;
+  if (x->blocker < x->id) {
+    ntp_let_go(x);
+  } else {
+    for (u32 k = 0; k < x->gn; k += 1) {
+      __atomic_store_n(&x->m[x->got[k] * 8 + 7], 0, __ATOMIC_RELEASE);
+    }
+  }
+  x->gn = 0;
+  ntp_push(x, a, b);
+  if (x->bn - x->bh > 1) {
+    u32 k = 2 * (x->bn - 1);
+    u32 o = 2 * x->bh;
+    x->bag[k]     = x->bag[o];
+    x->bag[k + 1] = x->bag[o + 1];
+    x->bag[o]     = a;
+    x->bag[o + 1] = b;
+  } else {
+    x->backoff = x->backoff < 1024 ? 2 * x->backoff + 1 : x->backoff;
+    x->rng ^= x->rng << 13;
+    x->rng ^= x->rng >> 7;
+    x->rng ^= x->rng << 17;
+    for (u32 k = (u32)(x->rng % (x->backoff + 1)); k > 0; k -= 1) {
+      ntp_pause();
+    }
+  }
+}
+
+static bool ntp_refuel(Ntp* x) {
+  NtpSh* sh = x->sh;
+  u32 f = atomic_load(&sh->fuel);
+  while (f != 0) {
+    u32 take = f < NTP_FUEL ? f : NTP_FUEL;
+    if (atomic_compare_exchange_weak(&sh->fuel, &f, f - take)) {
+      x->fuel += take;
+      return true;
+    }
+  }
+  return false;
+}
+
+static void ntp_fire(Ntp* x, u32 a, u32 b) {
+  NtpSh* sh = x->sh;
+  x->gn = 0;
+  if (x->fuel == 0 && !ntp_refuel(x)) {
+    ntp_push(x, a, b);
+    atomic_store(&sh->dry, 1);
+    return;
+  }
+  if (!ntp_take(x, a) || !ntp_take(x, b)) {
+    x->mpair += 1;
+    ntp_miss(x, a, b);
+    return;
+  }
+  u32 ka = x->m[a * 8];
+  u32 kb = x->m[b * 8];
+  if (ka == 0 || kb == 0 || x->m[a * 8 + 1] != b * 4 || x->m[b * 8 + 1] != a * 4) {
+    x->stale += 1;
+    return;
+  }
+  if (ka >= NT_KINDS || kb >= NT_KINDS) {
+    ntp_bend(x, a, b);
+    return;
+  }
+  u32 n = a;
+  u32 m = b;
+  u8  r = nt_rule[ka][kb];
+  if (r == NT_NONE) {
+    r = nt_rule[kb][ka];
+    n = b;
+    m = a;
+  }
+  if (r == NT_NONE || r == NT_BEND) {
+    ntp_bend(x, a, b);
+    return;
+  }
+  if (!ntp_take_aux(x, n) || !ntp_take_aux(x, m)) {
+    x->maux += 1;
+    ntp_miss(x, a, b);
+    return;
+  }
+  NtI i = ntp_info(x, n);
+  NtI j = ntp_info(x, m);
+  if (r == NT_APPLY_REF && nt_limit(j.b)) {
+    ntp_bend(x, a, b);
+    return;
+  }
+  if (r == NT_DUP_PLANNED) {
+    u32 s = ntp_plan_of(x, j.p1);
+    if (s != 0 && !ntp_take_region(x, s, m)) {
+      x->mregion += 1;
+      ntp_miss(x, a, b);
+      return;
+    }
+  }
+  ntp_apply(x, r, n, i, m, j);
+  x->fired += 1;
+  x->backoff = 0;
+}
+
+// Pairs from the pool, for a thread with none; false when the call is
+// over (no pair anywhere, or a thread stopped).
+static bool ntp_find(Ntp* x) {
+  NtpSh* sh = x->sh;
+  ntp_let_go(x);
+  pthread_mutex_lock(&sh->mu);
+  sh->idle += 1;
+  atomic_fetch_add(&sh->hungry, 1);
+  for (;;) {
+    if (sh->pn > 0) {
+      u32 take = (sh->pn + sh->idle - 1) / sh->idle;
+      x->bh = 0;
+      x->bn = 0;
+      ntp_room(&x->bag, &x->bcap, 2 * take);
+      sh->pn -= take;
+      memcpy(x->bag, sh->pool + 2 * sh->pn, (u64)take * 2 * sizeof(u32));
+      x->bn = take;
+      atomic_store(&sh->pool_n, sh->pn);
+      sh->idle -= 1;
+      atomic_fetch_sub(&sh->hungry, 1);
+      pthread_mutex_unlock(&sh->mu);
+      return true;
+    }
+    if (sh->idle == sh->n) {
+      atomic_store(&sh->done, 1);
+    }
+    if (atomic_load(&sh->done) || atomic_load(&sh->stop) || atomic_load(&sh->dry)) {
+      atomic_fetch_sub(&sh->hungry, 1);
+      pthread_mutex_unlock(&sh->mu);
+      return false;
+    }
+    pthread_mutex_unlock(&sh->mu);
+    while (atomic_load_explicit(&sh->pool_n, memory_order_relaxed) == 0
+           && !atomic_load_explicit(&sh->done, memory_order_relaxed)
+           && !atomic_load_explicit(&sh->stop, memory_order_relaxed)
+           && !atomic_load_explicit(&sh->dry, memory_order_relaxed)) {
+      if (atomic_load_explicit(&sh->grow, memory_order_relaxed)) {
+        ntp_park(x);
+      }
+      ntp_pause();
+    }
+    pthread_mutex_lock(&sh->mu);
+  }
+}
+
+// Half its pairs, the oldest, for the hungry.
+static void ntp_give(Ntp* x) {
+  NtpSh* sh = x->sh;
+  x->gives += 1;
+  u32 h = (x->bn - x->bh) / 2;
+  // the pairs' agents, let go of for whoever takes them
+  for (u32 k = 2 * x->bh; k < 2 * (x->bh + h); k += 1) {
+    u32 a = x->bag[k];
+    if (x->m[a * 8 + 7] == x->mine) {
+      __atomic_store_n(&x->m[a * 8 + 7], 0, __ATOMIC_RELEASE);
+    }
+  }
+  pthread_mutex_lock(&sh->mu);
+  ntp_room(&sh->pool, &sh->pcap, 2 * (sh->pn + h));
+  memcpy(sh->pool + 2 * sh->pn, x->bag + 2 * x->bh, (u64)h * 2 * sizeof(u32));
+  sh->pn += h;
+  atomic_store(&sh->pool_n, sh->pn);
+  pthread_mutex_unlock(&sh->mu);
+  x->bh += h;
+}
+
+static void ntp_work(Ntp* x) {
+  NtpSh* sh = x->sh;
+  NtpOwn* own = &sh->own[x->id];
+  // what the others may want of this thread is looked at every 8 pairs
+  for (u32 tick = 0;; tick += 1) {
+    if ((tick & 7) == 0 || x->bn == x->bh) {
+      if (atomic_load_explicit(&sh->grow, memory_order_relaxed)) {
+        ntp_park(x);
+      }
+      if (atomic_load_explicit(&own->want, memory_order_relaxed) != 0) {
+        // what was written of it is seen by whoever takes it
+        u32 a = atomic_exchange_explicit(&own->want, 0, memory_order_relaxed);
+        if (a != 0 && x->m[a * 8 + 7] == x->mine) {
+          __atomic_store_n(&x->m[a * 8 + 7], 0, __ATOMIC_RELEASE);
+        }
+      }
+      if (atomic_load_explicit(&own->req, memory_order_relaxed)) {
+        atomic_store_explicit(&own->req, 0, memory_order_relaxed);
+        ntp_let_go(x);
+      }
+      if (atomic_load_explicit(&sh->stop, memory_order_relaxed) || atomic_load_explicit(&sh->dry, memory_order_relaxed)) {
+        break;
+      }
+      if (x->bn == x->bh) {
+        if (!ntp_find(x)) {
+          break;
+        }
+        continue;
+      }
+      if (x->bn - x->bh >= NTP_GIVE && atomic_load_explicit(&sh->hungry, memory_order_relaxed) != 0
+          && atomic_load_explicit(&sh->pool_n, memory_order_relaxed) == 0) {
+        ntp_give(x);
+      }
+    }
+    x->bn -= 1;
+    ntp_fire(x, x->bag[2 * x->bn], x->bag[2 * x->bn + 1]);
+  }
+  // done with the net: a grow from now on does not wait for this thread
+  atomic_fetch_sub(&sh->active, 1);
+}
+
+// The workers, made once, waiting between calls.
+static pthread_mutex_t ntp_mu   = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  ntp_go   = PTHREAD_COND_INITIALIZER;
+static u32             ntp_gen;      // calls started
+static u32             ntp_made;     // workers made
+static u32             ntp_want;     // workers this call
+
+static void* ntp_worker(void* arg) {
+  u32 w    = (u32)(uintptr_t)arg;
+  u32 seen = 0;
+  for (;;) {
+    pthread_mutex_lock(&ntp_mu);
+    while (ntp_gen == seen || w >= ntp_want) {
+      if (ntp_gen != seen) {
+        seen = ntp_gen;   // a call without this worker
+      }
+      pthread_cond_wait(&ntp_go, &ntp_mu);
+    }
+    seen = ntp_gen;
+    pthread_mutex_unlock(&ntp_mu);
+    ntp_work(&ntp_sh.ts[w]);
+  }
+  return NULL;
+}
+
+// How many threads TELOMARE_IC_THREADS asks for (0, unset: none of this).
+static u32 ntp_threads(void) {
+  static int n = -1;
+  if (n < 0) {
+    const char* v = getenv("TELOMARE_IC_THREADS");
+    n = v == NULL ? 0 : atoi(v);
+    n = n < 0 ? 0 : n > NTP_MAX ? NTP_MAX : n;
+  }
+  return (u32)n;
+}
+
+// One call on n threads: the stack's pairs go to this thread's bag, word 7
+// of every agent is cleared to be its lock, and when the threads are done
+// their state goes back into x: the free lists and the runs of fresh agents
+// left as one free list, the labels and the fuel no thread used, and the
+// pairs left (Bend's on top) stacked.
+static void ntp_reduce(Nt* x, u32 n) {
+  NtpSh* sh = &ntp_sh;
+  struct timespec t0, t1;
+  clock_gettime(CLOCK_MONOTONIC, &t0);
+  sh->x = x;
+  sh->n = n;
+  atomic_store(&sh->bump, x->bump);
+  atomic_store(&sh->label, x->label);
+  atomic_store(&sh->fuel, x->fuel);
+  atomic_store(&sh->stop, 0);
+  atomic_store(&sh->dry, 0);
+  atomic_store(&sh->grow, 0);
+  atomic_store(&sh->parked, 0);
+  atomic_store(&sh->hungry, 0);
+  atomic_store(&sh->done, 0);
+  atomic_store(&sh->pool_n, 0);
+  atomic_store(&sh->active, n);
+  sh->pn   = 0;
+  sh->idle = 0;
+  sh->bpn  = 0;
+  for (u32 k = 0; k < n; k += 1) {
+    Ntp* t = &sh->ts[k];
+    t->m = x->m; t->t = x->t; t->sh = sh; t->id = k + 1;
+    t->free = 0; t->ftail = 0; t->bump = t->bend = 0; t->lab = t->lend = 0;
+    t->fuel = 0; t->err = 0; t->why = 0; t->jn = 0; t->vn = 0; t->bh = 0; t->bn = 0;
+    atomic_store(&sh->own[k + 1].epoch, 1);
+    atomic_store(&sh->own[k + 1].req, 0);
+    atomic_store(&sh->own[k + 1].want, 0);
+    t->mine = (1u << NTP_IDB) | (k + 1);
+    t->gn = 0;
+    t->blocker = 0;
+    t->rng = 0x9E3779B97F4A7C15ull * (k + 1);
+    t->backoff = 0; t->fired = 0; t->misses = 0; t->stale = 0;
+    t->mpair = 0; t->maux = 0; t->mregion = 0; t->gives = 0;
+  }
+  Ntp* me   = &sh->ts[0];
+  me->free  = x->free;   // its last agent unknown: this list goes last
+  me->ftail = 0;
+  ntp_room(&me->bag, &me->bcap, 2 * (x->sp + 1));
+  for (u32 k = 0; k < x->sp; k += 1) {
+    me->bag[2 * k]     = x->m[k * 8 + 6];
+    me->bag[2 * k + 1] = x->m[k * 8 + 7];
+  }
+  me->bn = x->sp;
+  for (u32 a = 0; a < x->cap; a += 1) {
+    x->m[a * 8 + 7] = 0;
+  }
+  pthread_mutex_lock(&ntp_mu);
+  while (ntp_made < n - 1) {
+    pthread_t th;
+    if (pthread_create(&th, NULL, ntp_worker, (void*)(uintptr_t)(ntp_made + 1)) != 0) {
+      break;
+    }
+    pthread_detach(th);
+    ntp_made += 1;
+  }
+  if (ntp_made < n - 1) {
+    // fewer workers than asked: the others never come
+    sh->n = n = ntp_made + 1;
+    atomic_store(&sh->active, n);
+  }
+  ntp_want = n;
+  ntp_gen += 1;
+  pthread_cond_broadcast(&ntp_go);
+  pthread_mutex_unlock(&ntp_mu);
+  ntp_work(me);
+  while (atomic_load(&sh->active) != 0) {
+    ntp_pause();
+  }
+  // back to one net
+  x->m = me->m;
+  u32 acc = me->free;
+  u32 fuel = atomic_load(&sh->fuel);
+  u32 sp = 0;
+  for (u32 k = 0; k < n; k += 1) {
+    Ntp* t = &sh->ts[k];
+    if (k != 0 && t->free != 0) {
+      x->m[t->ftail * 8 + 1] = acc;
+      acc = t->free;
+    }
+    for (u32 a = t->bump; a < t->bend; a += 1) {
+      x->m[a * 8]     = 0;
+      x->m[a * 8 + 1] = acc;
+      acc = a;
+    }
+    fuel += t->fuel;
+    if (t->err != 0 && x->err == 0) {
+      x->err = t->err;
+      x->why = t->why;
+    }
+  }
+  x->free  = acc;
+  x->bump  = atomic_load(&sh->bump);
+  x->label = atomic_load(&sh->label);
+  x->fuel  = fuel;
+  for (u32 k = 0; k < n; k += 1) {
+    Ntp* t = &sh->ts[k];
+    for (u32 q = t->bh; q < t->bn; q += 1) {
+      x->m[sp * 8 + 6] = t->bag[2 * q];
+      x->m[sp * 8 + 7] = t->bag[2 * q + 1];
+      sp += 1;
+    }
+  }
+  for (u32 q = 0; q < sh->pn; q += 1) {
+    x->m[sp * 8 + 6] = sh->pool[2 * q];
+    x->m[sp * 8 + 7] = sh->pool[2 * q + 1];
+    sp += 1;
+  }
+  for (u32 q = 0; q < sh->bpn; q += 1) {
+    x->m[sp * 8 + 6] = sh->bp[2 * q];
+    x->m[sp * 8 + 7] = sh->bp[2 * q + 1];
+    sp += 1;
+  }
+  x->sp = sp;
+  clock_gettime(CLOCK_MONOTONIC, &t1);
+  if (nt_report()) {
+    u64 fired = 0, misses = 0, stale = 0, mp = 0, ma = 0, mr = 0, gv = 0;
+    for (u32 k = 0; k < n; k += 1) {
+      fired += sh->ts[k].fired;
+      misses += sh->ts[k].misses;
+      stale += sh->ts[k].stale;
+      mp += sh->ts[k].mpair; ma += sh->ts[k].maux; mr += sh->ts[k].mregion; gv += sh->ts[k].gives;
+    }
+    fprintf(stderr, "ic threads %u: %.2f ms, fired %llu, missed %llu (pair %llu, aux %llu, region %llu), "
+            "gives %llu, stale %llu, Bend's %u, left %u%s\n", n,
+            (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6,
+            (unsigned long long)fired, (unsigned long long)misses, (unsigned long long)mp,
+            (unsigned long long)ma, (unsigned long long)mr, (unsigned long long)gv,
+            (unsigned long long)stale, sh->bpn, sp, atomic_load(&sh->dry) ? ", out of fuel" : "");
   }
 }
 
@@ -4649,24 +5962,53 @@ __asm__(
 #endif
 
 // Which loop runs: the assembly on x86-64, unless TELOMARE_IC_LOOP=c asks
-// for C's (to compare them, and so the tests run both).
-static bool nt_loop_c(void) {
-  static int c = -1;
-  if (c < 0) {
+// for C's (to compare them, and so the tests run both), or =prof for C's
+// measuring how parallel a run is; with TELOMARE_IC_THREADS=N, N threads
+// (P8 N4, above). TELOMARE_IC_REPORT times every call's loop.
+static int nt_loop_kind(void) {
+  static int k = -1;
+  if (k < 0) {
     const char* v = getenv("TELOMARE_IC_LOOP");
-    c = v != NULL && strcmp(v, "c") == 0;
+    k = v == NULL ? 0 : strcmp(v, "c") == 0 ? 1 : strcmp(v, "prof") == 0 ? 2 : 0;
   }
-  return c;
+  return k;
 }
 
-static void nt_loop(Nt* x) {
+static void nt_loop_one(Nt* x) {
+  int k = nt_loop_kind();
+  if (k == 2) {
+    nt_reduce_prof(x);
+    return;
+  }
 #if defined(__x86_64__)
-  if (!nt_loop_c()) {
+  if (k == 0) {
     nt_reduce_x64(x);
     return;
   }
 #endif
   nt_reduce(x);
+}
+
+static void nt_loop(Nt* x) {
+  u32 n = ntp_threads();
+  if (n > 0) {
+    ntp_reduce(x, n);
+    // what is left runs on one loop only when the fuel ran short
+    if (x->err != 0 || x->sp == 0 || !atomic_load(&ntp_sh.dry)) {
+      return;
+    }
+  }
+  if (!nt_report()) {
+    nt_loop_one(x);
+    return;
+  }
+  struct timespec t0, t1;
+  clock_gettime(CLOCK_MONOTONIC, &t0);
+  nt_loop_one(x);
+  clock_gettime(CLOCK_MONOTONIC, &t1);
+  const char* names[3] = {"asm", "c", "prof"};
+  fprintf(stderr, "ic %s: %.2f ms\n", names[nt_loop_kind()],
+          (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6);
 }
 
 Term nt_reduce_run(Env e, Term* f, IoWork* w) {
