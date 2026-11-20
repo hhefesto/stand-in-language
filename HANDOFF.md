@@ -2224,7 +2224,8 @@ net parks every other thread (wherever it is, a rule in progress included),
 grows as C's grow does, and moves every thread's view. A pair left to Bend is
 set aside and handed back stacked when no thread has work. When the fuel
 runs out the threads stop and the rest of the call runs on the one loop
-with what is left, so a run dies of fuel as it does there.
+with what is left, so a run dies of fuel as it does there (at its own
+count: see section 8).
 `TELOMARE_IC_REPORT` times every call's loop (the threads' with fired,
 missed, gives, stale, Bend's pairs). No stale pair was ever seen.
 
@@ -3263,7 +3264,10 @@ that never uses one runs on master).
   7,533,850 on threads, 7,534,180 on one loop). Now a threaded run prints
   its own count with `--meter`, and `gate.sh threads` compares everything
   else. The other way: `--meter` keeps a run on the one loop, so every
-  count printed is the reference's.
+  count printed is the reference's. Either way the fuel counts the same
+  interactions, so a run within about 0.1% of its limit could stop on
+  threads and not on one loop, or the other way round (not seen in the
+  gate's runs).
 - Appendix A analogues, kept for byte-identical output:
   - `__case_*` helper names, with the pruner keeping
     `and`/`listEqual`/`foldl`/`abort` by name (`Desugar.bend`,
