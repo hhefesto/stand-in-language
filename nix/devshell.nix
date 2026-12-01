@@ -3,16 +3,23 @@
 # plain `mkShell` (its `mkDevShell` adds process-compose and service
 # directories), so the shell is the derivation such a `mkShell` makes. No C
 # compiler of its own: Bend brings the clang it compiles with. $BENDTT names
-# BendTT's kernel, so `bend FILE.bend --verdict` works here as well.
+# BendTT's kernel, so `bend FILE.bend --verdict` works here as well. The GPU's
+# (P8 N5): glslangValidator compiles bend/effs/ic.comp, and
+# $TELOMARE_IC_VULKAN names the Vulkan loader a built binary opens.
 {
   pkgs,
   bend,
   bendtt,
+  leanPkgs,
 }:
 {
   default = pkgs.stdenvNoCC.mkDerivation {
     name = "telomare";
-    nativeBuildInputs = [ bend ];
+    nativeBuildInputs = [
+      bend
+      leanPkgs.glslang
+    ];
+    env.TELOMARE_IC_VULKAN = "${leanPkgs.vulkan-loader}/lib/libvulkan.so.1";
     # Bend's launcher otherwise checks for a newer release on every run.
     # (Under structured attributes only `env` reaches the environment.)
     env.BEND_NO_TELEMETRY = "1";

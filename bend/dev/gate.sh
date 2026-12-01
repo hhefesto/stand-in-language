@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# gate.sh [build|tests|goldens|lsp|perr|corpus|proofs|all|threads]...: the
+# gate.sh [build|tests|goldens|lsp|perr|corpus|proofs|all|threads|gpu]...: the
 # handoff's verifying checks by hand, as P1-P7 ran them, and the proofs.
 # Binaries go to $GATE/bin and logs to $GATE/logs; GATE defaults to
 # /tmp/telomare-gate. Run from anywhere in the repo, inside `nix develop`.
@@ -28,6 +28,9 @@ tests() {
   bend bend/dev/genic.bend -o "$B/genic" || { echo "BUILD FAILED genic"; fail=1; }
   if "$B/genic" | cmp -s - bend/effs/ic.c; then echo ok
   else echo "GENERATED DIFF"; fail=1; fi
+  echo "== generated ic.comp"
+  if "$B/genic" bend/effs/ic.comp | cmp -s - bend/effs/ic.comp; then echo ok
+  else echo "GENERATED DIFF ic.comp"; fail=1; fi
   for t in lexical front bind size sem eal ealm ic fast telc native rules netsem ${EXTRA_TESTS:-}; do
     echo "== test $t"
     bend bend/tests/$t.bend -o "$B/test-$t" || { echo "BUILD FAILED $t"; fail=1; continue; }
@@ -194,6 +197,49 @@ threads() {
   cd "$R"
 }
 
+# The IC on the GPU (P8 N5, TELOMARE_IC_GPU): its loop is the one loop's, so
+# everything is checked whole, counts and all: the native test (the net
+# word for word against IC.bend's), the goldens that run the net, and the
+# corpus's displays and meters. Needs a Vulkan GPU and the build step's
+# binaries; the shader is compiled here.
+gpu() {
+  echo "== gpu"
+  glslangValidator -V bend/effs/ic.comp -o "$B/ic.spv" > "$S/logs/glslang.out" 2>&1 \
+    || { echo "SHADER FAILED"; cat "$S/logs/glslang.out"; fail=1; return; }
+  export TELOMARE_IC_GPU=$B/ic.spv
+  if [ ! -x "$B/test-native" ]; then
+    bend bend/tests/native.bend -o "$B/test-native" || { echo "BUILD FAILED native"; fail=1; unset TELOMARE_IC_GPU; return; }
+  fi
+  awk '$0 ~ "^    native = \\[" {on=1; next} on && /\];/ {on=0} on {gsub(/[" ]/,""); print "ok " $0}' nix/bend.nix > "$S/logs/test-native.exp"
+  TELOMARE_IC_REPORT=1 "$B/test-native" > "$S/logs/test-native-gpu.out" 2> "$S/logs/test-native-gpu.err"
+  if diff "$S/logs/test-native.exp" "$S/logs/test-native-gpu.out" > /dev/null \
+     && grep -q '^ic gpu: .* calls' "$S/logs/test-native-gpu.err"; then
+    echo "ok: native on the GPU, $(grep -c . "$S/logs/test-native-gpu.out") groups"
+  else
+    echo "MISMATCH native on the GPU"; fail=1
+  fi
+  local pats="*.ic *.ic-carry *.ic-abort *.ic-reject *.ic-meter *.test-game-ic *.ic-compile *.telc-ic" c
+  for c in test/golden/expected/*.telc-ic; do
+    c=$(basename "${c%.telc-ic}")
+    [ -f "test/golden/expected/$c.ic-compile" ] || pats="$pats $c.compile"
+  done
+  bash test/golden/run.sh "$B" check $pats > "$S/logs/goldens-gpu.out" 2>&1
+  tail -1 "$S/logs/goldens-gpu.out"
+  grep -q '^FAIL' "$S/logs/goldens-gpu.out" && { grep '^FAIL' "$S/logs/goldens-gpu.out"; fail=1; }
+  cd "$R/bend/dev/corpus"
+  local m=0 ref p o
+  for ref in *.hs-ic; do
+    p=${ref%.hs-*}
+    o=$S/logs/corpus-$p.gpu
+    timeout 1800 "$B/telomare" $p.tel --ic --meter < /dev/null > $o 2>&1
+    if ! diff -q $o $p.port-ic-meter > /dev/null; then echo "METER DIFF $p (GPU)"; fail=1
+    else m=$((m+1)); fi
+  done
+  echo "corpus meters on the GPU the same: $m"
+  cd "$R"
+  unset TELOMARE_IC_GPU
+}
+
 for s in "${steps[@]}"; do
   case $s in
     build) build ;;
@@ -205,6 +251,7 @@ for s in "${steps[@]}"; do
     proofs) proofs ;;
     all) build; tests; goldens; lsp; perr; corpus; proofs ;;
     threads) threads ;;
+    gpu) gpu ;;
   esac
 done
 [ $fail -eq 0 ] && echo "GATE OK" || echo "GATE FAILED"

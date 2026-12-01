@@ -126,7 +126,11 @@ differ a little from run to run (guided copying copies what is built when it
 fires), so `--meter` keeps a run on the one loop and prints its count; and
 on 4 cores only a wide run gains: the tic-tac-toe game's loop is
 about 15% faster on 4 threads than in assembly, narrow runs are slower (see
-HANDOFF.md, P8, N4). IC.bend stays the definition: it fires
+HANDOFF.md, P8, N4). `TELOMARE_IC_GPU=1` runs the loop on a GPU through
+Vulkan (`bend/effs/ic.comp`, printed from the same table): the same net
+word for word and the same count, and for now about 300 times slower per
+interaction, since one GPU lane fires the pairs in the CPU loop's order
+(HANDOFF.md, P8, N5). IC.bend stays the definition: it fires
 the few pairs the C hands back (those that make a stuck value or count a
 `--fast` unroll), it is what the tests and the proofs read, and
 `bend/Main.bend`'s own `main` still runs it. A test

@@ -219,6 +219,9 @@ def c.port(p: Ru.Pt) -> String:
 type Fl is Data:
   FlSeq{}
   FlPar{}
+  # The GPU's (P8 N5): GLSL in bend/effs/ic.comp, whose machine is the
+  # shader's globals, so a primitive takes no Nt.
+  FlGpu{}
 
 # A primitive's name.
 def fl.p(f: Fl, +name: String) -> String:
@@ -227,6 +230,8 @@ def fl.p(f: Fl, +name: String) -> String:
       "nt_" ++ name
     case FlPar{}:
       "ntp_" ++ name
+    case FlGpu{}:
+      "nt_" ++ name
 
 def fl.t(f: Fl) -> String:
   match f:
@@ -234,6 +239,32 @@ def fl.t(f: Fl) -> String:
       "Nt"
     case FlPar{}:
       "Ntp"
+    case FlGpu{}:
+      ""
+
+# A word's type.
+def fl.u(f: Fl) -> String:
+  match f:
+    case FlGpu{}:
+      "uint"
+    case _:
+      "u32"
+
+# The templates' words.
+def fl.tpl(f: Fl) -> String:
+  match f:
+    case FlGpu{}:
+      "T"
+    case _:
+      "x->t"
+
+# A primitive applied: on the CPU to the machine x first.
+def fl.call(+f: Fl, +name: String, +args: String) -> String:
+  match f:
+    case FlGpu{}:
+      fl.p(f, name) ++ "(" ++ args ++ ")"
+    case _:
+      fl.p(f, name) ++ "(x" ++ Bool.pick(String, String.eq(args, ""), "", ", " ++ args) ++ ")"
 
 def c.fresh(f: Fl, +ind: String, +v: String) -> String:
   match f:
@@ -241,30 +272,32 @@ def c.fresh(f: Fl, +ind: String, +v: String) -> String:
       ind ++ "u32 " ++ v ++ " = x->label;\n" ++ ind ++ "x->label += 1;\n"
     case FlPar{}:
       ind ++ "u32 " ++ v ++ " = ntp_fresh(x);\n"
+    case FlGpu{}:
+      ind ++ "uint " ++ v ++ " = label;\n" ++ ind ++ "label += 1;\n"
 
 def c.op(+f: Fl, +ind: String, op: Ru.Op) -> String:
   match op:
     case Ru.Spend{}:
-      ind ++ fl.p(f, "spend") ++ "(x);\n"
+      ind ++ fl.call(f, "spend", "") ++ ";\n"
     case Ru.DelN{}:
-      ind ++ fl.p(f, "delete") ++ "(x, n);\n"
+      ind ++ fl.call(f, "delete", "n") ++ ";\n"
     case Ru.DelM{}:
-      ind ++ fl.p(f, "delete") ++ "(x, m);\n"
+      ind ++ fl.call(f, "delete", "m") ++ ";\n"
     case Ru.Del2{}:
-      ind ++ fl.p(f, "del2") ++ "(x, n, m);\n"
+      ind ++ fl.call(f, "del2", "n, m") ++ ";\n"
     case Ru.New{+v, +k, +a, +b}:
-      ind ++ "u32 " ++ v ++ " = " ++ fl.p(f, "alloc") ++ "(x, " ++ c.word(k) ++ ", " ++ c.word(a) ++ ", " ++ c.word(b) ++ ");\n"
+      ind ++ fl.u(f) ++ " " ++ v ++ " = " ++ fl.call(f, "alloc", c.word(k) ++ ", " ++ c.word(a) ++ ", " ++ c.word(b)) ++ ";\n"
     case Ru.Spare{+k}:
-      ind ++ fl.p(f, "alloc") ++ "(x, " ++ c.word(k) ++ ", 0, 0);\n"
+      ind ++ fl.call(f, "alloc", c.word(k) ++ ", 0, 0") ++ ";\n"
     case Ru.Fresh{+v}:
       c.fresh(f, ind, v)
     case Ru.Parts{+l, +r}:
-      ind ++ "u32 " ++ l ++ " = " ++ fl.p(f, "const_node") ++ "(x, x->t[j.a]);\n"
-        ++ ind ++ "u32 " ++ r ++ " = " ++ fl.p(f, "const_node") ++ "(x, x->t[j.a + 1]);\n"
+      ind ++ fl.u(f) ++ " " ++ l ++ " = " ++ fl.call(f, "const_node", fl.tpl(f) ++ "[j.a]") ++ ";\n"
+        ++ ind ++ fl.u(f) ++ " " ++ r ++ " = " ++ fl.call(f, "const_node", fl.tpl(f) ++ "[j.a + 1]") ++ ";\n"
     case Ru.Wire{+p, +q}:
-      ind ++ fl.p(f, "connect") ++ "(x, " ++ c.port(p) ++ ", " ++ c.port(q) ++ ");\n"
+      ind ++ fl.call(f, "connect", c.port(p) ++ ", " ++ c.port(q)) ++ ";\n"
     case Ru.Inst{}:
-      ind ++ fl.p(f, "instantiate") ++ "(x, j.a, i.p1, i.p2);\n"
+      ind ++ fl.call(f, "instantiate", "j.a, i.p1, i.p2") ++ ";\n"
 
 def c.ops(+f: Fl, +ind: String, ops: List<&2, Ru.Op>) -> String:
   match ops:
@@ -284,17 +317,24 @@ def c.act(+f: Fl, a: Ru.Act) -> String:
         ++ "      if (i.a == j.a) {\n" ++ c.ops(f, "        ", same)
         ++ "      } else {\n" ++ c.ops(f, "        ", differ) ++ "      }\n"
     case Ru.ByPlan{+plain}:
-      "      u32 s = " ++ fl.p(f, "plan_of") ++ "(x, j.p1);\n      if (s == 0) {\n        " ++ fl.p(f, "dup_pair") ++ "(x, n, i, m, j);\n"
-        ++ "      } else {\n        " ++ fl.p(f, "dup_closure") ++ "(x, s, n, i, m);\n      }\n"
+      "      " ++ fl.u(f) ++ " s = " ++ fl.call(f, "plan_of", "j.p1") ++ ";\n      if (s == 0) {\n        " ++ fl.call(f, "dup_pair", "n, i, m, j") ++ ";\n"
+        ++ "      } else {\n        " ++ fl.call(f, "dup_closure", "s, n, i, m") ++ ";\n      }\n"
 
 def c.rule(+f: Fl, +r: IC.Rule) -> String:
   "    case " ++ rule.name(r) ++ ": {\n" ++ c.act(f, Ru.act(r)) ++ "      return;\n    }\n"
 
 # The plain copy of a pair, out of line: inlined, it costs a run about 3%.
+def c.plain.head(+f: Fl) -> String:
+  match f:
+    case FlGpu{}:
+      "void nt_dup_pair(uint n, NtI i, uint m, NtI j) {\n"
+    case _:
+      "static void " ++ fl.p(f, "dup_pair") ++ "(" ++ fl.t(f) ++ "* x, u32 n, NtI i, u32 m, NtI j) {\n"
+
 def c.plain(+f: Fl, a: Ru.Act) -> String:
   match a:
     case Ru.ByPlan{+plain}:
-      "static void " ++ fl.p(f, "dup_pair") ++ "(" ++ fl.t(f) ++ "* x, u32 n, NtI i, u32 m, NtI j) {\n" ++ c.ops(f, "  ", plain) ++ "}\n\n"
+      c.plain.head(f) ++ c.ops(f, "  ", plain) ++ "}\n\n"
     case _:
       ""
 
@@ -305,11 +345,18 @@ def c.rules(+f: Fl, rs: List<&2, IC.Rule>) -> String:
     case Con{+r, rest}:
       c.rule(f, r) ++ c.rules(f, rest)
 
+def c.apply.head(+f: Fl) -> String:
+  match f:
+    case FlGpu{}:
+      "void nt_apply(uint r, uint n, NtI i, uint m, NtI j) {\n"
+    case _:
+      "// Inlined into its one caller: passed on the stack, the two infos cost a\n"
+        ++ "// store-forwarding stall each (P8 N2: 15% of a run).\n"
+        ++ "static inline __attribute__((always_inline)) void " ++ fl.p(f, "apply") ++ "(" ++ fl.t(f) ++ "* x, u8 r, u32 n, NtI i, u32 m, NtI j) {\n"
+
 def c.apply(+f: Fl) -> String:
   c.plain(f, Ru.act(IC.RDupPlanned{}))
-    ++ "// Inlined into its one caller: passed on the stack, the two infos cost a\n"
-    ++ "// store-forwarding stall each (P8 N2: 15% of a run).\n"
-    ++ "static inline __attribute__((always_inline)) void " ++ fl.p(f, "apply") ++ "(" ++ fl.t(f) ++ "* x, u8 r, u32 n, NtI i, u32 m, NtI j) {\n"
+    ++ c.apply.head(f)
     ++ "  switch (r) {\n"
     ++ c.rules(f, fired())
     ++ "  }\n}\n"
@@ -854,6 +901,51 @@ def x.rows(n: Nat, +ka: U32) -> String:
     case 1n+k:
       x.ln(".byte " ++ String.drop(x.cells(U32.to_nat((IC.stuck() + 1 : U32)), ka, 0), 1n)) ++ x.rows(k, (ka + 1 : U32))
 
+# The dispatch in GLSL (P8 N5)
+# ----------------------------
+#
+# The kinds and the rules as #defines (the rules unsigned, as `switch (r)`
+# wants its labels), and rule.of as one flat table of NT_KINDS by NT_KINDS
+# (GLSL has no designated initializers): a kind IC.bend does not name has
+# no rule, as in C's table.
+
+def g.defines(rs: List<&2, IC.Rule>, +i: U32) -> String:
+  match rs:
+    case Nil{}:
+      ""
+    case Con{r, rest}:
+      "#define " ++ rule.name(r) ++ " " ++ U32.show(i) ++ "u\n" ++ g.defines(rest, (i + 1 : U32))
+
+def g.cell(known: Bool, +ka: U32, +kb: U32) -> String:
+  match known:
+    case True{}:
+      rule.name(IC.rule.of(IC.ak.of(ka), IC.ak.of(kb)))
+    case False{}:
+      "NT_NONE"
+
+def g.cells(n: Nat, +ka: U32, +kb: U32) -> String:
+  match n:
+    case 0n:
+      ""
+    case 1n+k:
+      ", " ++ g.cell(kind.known(ka, kinds()) && kind.known(kb, kinds()), ka, kb) ++ g.cells(k, ka, (kb + 1 : U32))
+
+def g.rows(n: Nat, +ka: U32) -> String:
+  match n:
+    case 0n:
+      ""
+    case 1n+k:
+      ",\n  " ++ String.drop(g.cells(U32.to_nat((IC.stuck() + 1 : U32)), ka, 0), 2n) ++ g.rows(k, (ka + 1 : U32))
+
+def part.dispatch.glsl() -> String:
+  kind.defines(kinds())
+    ++ "#define NT_KINDS " ++ U32.show((IC.stuck() + 1 : U32)) ++ "\n\n"
+    ++ "// The rules, as IC.bend's type Rule names them. NT_BEND: left to Bend.\n#define NT_NONE 0u\n#define NT_BEND 1u\n"
+    ++ g.defines(fired(), 2)
+    ++ "\n// IC.bend's rule.of, for the first kind (the row) then the second.\nconst uint nt_rule[NT_KINDS * NT_KINDS] = uint[](\n"
+    ++ String.drop(g.rows(U32.to_nat((IC.stuck() + 1 : U32)), 0), 2n)
+    ++ "\n);\n"
+
 # The loop: nt_reduce's, pair by pair, with the same stops.
 def x.loop() -> String:
   x.ln(".Lnt_loop:") ++ x.next() ++ x.ln(".Lnt_stale:") ++ x.ln("movl %eax,%r13d") ++ x.ln("jmp .Lnt_loop")
@@ -918,8 +1010,19 @@ def part.named.par(par: Bool, +name: String) -> String:
     case False{}:
       part.named.if(String.eq(name, "rules"), String.eq(name, "dispatch"), name)
 
+def part.named.gpu(rules: Bool, dispatch: Bool, +name: String) -> String:
+  match rules:
+    case True{}:
+      c.apply(FlGpu{})
+    case False{}:
+      match dispatch:
+        case True{}:
+          part.dispatch.glsl()
+        case False{}:
+          part.named.par(String.eq(name, "rules-par"), name)
+
 def part.named(+name: String) -> String:
-  part.named.par(String.eq(name, "rules-par"), name)
+  part.named.gpu(String.eq(name, "rules-glsl"), String.eq(name, "dispatch-glsl"), name)
 
 type LO is Data:
   LO{+emit: String, +inside: Bool}
@@ -972,7 +1075,17 @@ def file.of(r: Result<&1, &1, String, String>) -> String:
     case Done{s}:
       chomp(lines.out(String.lines(s), LO{"", False{}}))
 
+# The file named on the command line (bend/effs/ic.comp, the GPU's shader),
+# else bend/effs/ic.c.
+def file.arg(xs: List<String>) -> String:
+  match xs:
+    case Con{prog, Con{path, rest}}:
+      path
+    case _:
+      "bend/effs/ic.c"
+
 def main() -> IO(Unit):
   do IO<Unit>:
-    r : Result<&1, &1, String, String> <- Tx.read_file("bend/effs/ic.c")
+    xs : List<String> <- IO.args()
+    r : Result<&1, &1, String, String> <- Tx.read_file(file.arg(xs))
     IO.write(file.of(r))

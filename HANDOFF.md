@@ -2331,6 +2331,73 @@ five then passed on 4 threads, on the same binaries (`~/telc/n4/n4delta.sh`,
 So the script's last line, N4 GATE FAILED, is that one case. `nix flake
 check` was not run.
 
+**N4's count, settled (2026-12-01, on olimpo).** The user's decision
+(section 8): `--meter` keeps a run on the one loop. On olimpo, tictactoe's
+`.telc` game (`1 4 2 5 3`) with `--ic --meter` counts 7,534,180 on one
+loop, on 4 threads and on 8.
+
+**N5, the first round (2026-12-01, on olimpo).** The user: "N5 GPU (Vulkan
+on olimpo)": olimpo's RX 580 (RADV POLARIS10, Mesa 26.3.1, Vulkan 1.4;
+`shaderInt64`, `shaderBufferInt64Atomics` and `shaderSharedInt64Atomics`
+true, `maxStorageBufferRange` 4 GiB - 1, `maxComputeSharedMemorySize` 64
+KiB, subgroups of 64; VRAM 7.75 GiB, of it 256 MiB host-visible). What came
+of it:
+
+- `bend/effs/ic.comp`, a GLSL 4.50 compute shader: C's loop, the same
+  words (the agents, the templates, the control state and guided copying's
+  stacks in four storage buffers), its machine written by hand as ic.c's
+  is, its dispatch (`// <generated dispatch-glsl>`, rule.of as a flat
+  table) and rules (`rules-glsl`) printed by genic.bend (`genic
+  bend/effs/ic.comp`; a flavor `FlGpu` of the printer that prints ic.c's
+  rules), so the flake's `ic-generated` and `gate.sh tests` hold it to the
+  table as they hold ic.c. One invocation fires one pair at a time in C's
+  order: the net it leaves is C's word for word, the count the one loop's.
+  It stops where C's loop does, and where the next rule could outgrow the
+  buffers (C's grow is a count there: the buffer has the room and is zero
+  past `cap`; the rule's worst case is checked first, `nt_fits`: guided
+  copying at most two agents, four wires and ten stack words per agent that
+  exists) or a dispatch's budget of pairs is spent
+  (`TELOMARE_IC_GPU_BUDGET`, 2^18).
+- ic.c, "The GPU": `TELOMARE_IC_GPU=FILE` (the shader in SPIR-V; `=1`, the
+  package's `share/telomare/ic.spv`) runs every call's loop there. Vulkan is
+  opened at run time with `dlopen` (`TELOMARE_IC_VULKAN`, else
+  `libvulkan.so.1`, else the package's `lib/libvulkan.so.1`), its few
+  declarations copied from vulkan_core.h (their layout checked against the
+  header: sizes and offsets of every field used, and the constants, the
+  same), so nothing new is needed to build or to run without it; anything
+  missing says why once on stderr and the CPU runs the net. Buffers are
+  host-visible and coherent (cached when the device has it); a call copies
+  the net in, dispatches until the shader stops where C would, makes the
+  buffers bigger when it asks (`GPU_ROOM`), and copies the words back,
+  Bend's block grown as C's grow would have. `--meter` keeps it (its count
+  is the one loop's). `nt_reduce`'s body is now `nt_step` (one turn), the
+  same code.
+- The flake: `icSpv` (glslang from `leanPkgs`), installed with a link to
+  the Vulkan loader in the package; the dev shell has `glslangValidator` and
+  sets `TELOMARE_IC_VULKAN`. `gate.sh gpu`: the native test (the net word
+  for word against IC.bend's), the IC's goldens and the corpus's meters,
+  all whole, on the GPU.
+
+Measured (olimpo, tictactoe.telc `1 4 2 5 3 --ic --meter`): the same output
+and 7,534,180 interactions, every one fired on the GPU (6 calls, 47
+dispatches, 16 bigger buffers), in 34 s against the assembly loop's 0.17 s
+for the whole run: about 4.5 us a pair, 300 times C's 15 ns. VRAM (the
+host-visible 256 MiB) instead of system memory changed nothing (38 s), so
+it is not the bus: one GPU lane walking a pointer chain waits on memory at
+every step. A first try left guided copying to the host (a dispatch per
+copy): 384,084 dispatches, 55 s.
+
+What a second round could give, from N4's measurements: a tictactoe turn is
+1.2-1.5 M interactions over a critical path of 22-23 k, 55-65 wide on
+average; fib21 and tree14 36-39 wide. A GPU's step costs microseconds where
+the assembly's pair costs 15 ns, so even a perfect parallel schedule, one
+critical-path step per microsecond, spends about 23 ms on a turn the
+assembly fires in about 20 ms, before any cost of claiming agents; and the
+narrow runs lose by far more. So for one net at a time the GPU cannot beat
+the CPU on today's programs; where it can is many independent nets at once
+(a work-group each), which no command runs yet: the corpus, the goldens'
+games, or a batch of sessions would have to be handed to it together.
+
 **Next, in order:**
 - N3 is a first round: the dispatch's one indirect jump and the net's
   scattered words are most of what is left. A turn is capped at 10M
@@ -2339,9 +2406,11 @@ check` was not run.
   is wide. Its next steps, in the order they look to pay: links HVM2's way
   (an auxiliary wire as one cell each end fills by an atomic exchange, so a
   rule never writes a neighbor), threads only when the stack is wide, the
-  threaded loop in assembly. Which count a threaded run prints is the
-  user's decision (section 8).
-- N5: the GPU, from the same C. Bend's own GPU targets are CUDA and Metal
+  threaded loop in assembly. `--meter` keeps a run on the one loop (the
+  user's decision, section 8).
+- N5: the first round is in (above), exact and 300 times slower than the
+  assembly; a second round would batch independent nets (the user's call).
+  What follows was the plan. The GPU, from the same C. Bend's own GPU targets are CUDA and Metal
   only. olimpo's GPU is an AMD RX 580 (Polaris, gfx803): no CUDA, and
   ROCm no longer supports it; Vulkan compute (RADV) runs on it, with
   64-bit integers (checked 2026-10-27), and OpenCL through Mesa's rusticl

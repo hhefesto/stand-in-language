@@ -97,6 +97,7 @@ typedef struct {
   u32  vn, vcap;
   Env  e;
   Term mt;   // the agents' block
+  u32  tw;   // the templates' words (the GPU's copy, P8 N5)
 } Nt;
 
 // The x86-64 loop (generated below) reads Nt at these offsets.
@@ -595,40 +596,46 @@ static inline bool nt_limit(u32 fi) {
   return fi >= 0x80000000u && fi <= 0xFFFFFFF2u;
 }
 
-// The loop: pop, skip a stale pair, fire; stop when no pair is left, a
-// rule failed, or the next pair is Bend's to fire (it stays stacked).
-static __attribute__((unused)) void nt_reduce(Nt* x) {
-  while (x->err == 0 && x->sp != 0) {
-    u32 top = x->sp - 1;
-    u32 a   = x->m[top * 8 + 6];
-    u32 b   = x->m[top * 8 + 7];
-    u32 ka  = x->m[a * 8];
-    u32 kb  = x->m[b * 8];
-    if (ka == 0 || kb == 0 || x->m[a * 8 + 1] != b * 4 || x->m[b * 8 + 1] != a * 4) {
-      x->sp = top;
-      continue;
-    }
-    if (ka >= NT_KINDS || kb >= NT_KINDS) {
-      return;
-    }
-    u32 n = a;
-    u32 m = b;
-    u8  r = nt_rule[ka][kb];
-    if (r == NT_NONE) {
-      r = nt_rule[kb][ka];
-      n = b;
-      m = a;
-    }
-    if (r == NT_NONE || r == NT_BEND) {
-      return;
-    }
-    NtI i = nt_info(x, n);
-    NtI j = nt_info(x, m);
-    if (r == NT_APPLY_REF && nt_limit(j.b)) {
-      return;
-    }
+// A turn of the loop: pop, skip a stale pair, fire. False where the loop
+// stops: the next pair is Bend's to fire (it stays stacked).
+static inline __attribute__((always_inline)) bool nt_step(Nt* x) {
+  u32 top = x->sp - 1;
+  u32 a   = x->m[top * 8 + 6];
+  u32 b   = x->m[top * 8 + 7];
+  u32 ka  = x->m[a * 8];
+  u32 kb  = x->m[b * 8];
+  if (ka == 0 || kb == 0 || x->m[a * 8 + 1] != b * 4 || x->m[b * 8 + 1] != a * 4) {
     x->sp = top;
-    nt_apply(x, r, n, i, m, j);
+    return true;
+  }
+  if (ka >= NT_KINDS || kb >= NT_KINDS) {
+    return false;
+  }
+  u32 n = a;
+  u32 m = b;
+  u8  r = nt_rule[ka][kb];
+  if (r == NT_NONE) {
+    r = nt_rule[kb][ka];
+    n = b;
+    m = a;
+  }
+  if (r == NT_NONE || r == NT_BEND) {
+    return false;
+  }
+  NtI i = nt_info(x, n);
+  NtI j = nt_info(x, m);
+  if (r == NT_APPLY_REF && nt_limit(j.b)) {
+    return false;
+  }
+  x->sp = top;
+  nt_apply(x, r, n, i, m, j);
+  return true;
+}
+
+// The loop: turn until no pair is left, a rule failed, or the next pair is
+// Bend's to fire.
+static __attribute__((unused)) void nt_reduce(Nt* x) {
+  while (x->err == 0 && x->sp != 0 && nt_step(x)) {
   }
 }
 
@@ -5989,6 +5996,618 @@ static void nt_loop_one(Nt* x) {
   nt_reduce(x);
 }
 
+// The GPU (P8 N5)
+// ---------------
+//
+// With TELOMARE_IC_GPU=FILE, FILE being bend/effs/ic.comp compiled to
+// SPIR-V (`glslangValidator -V bend/effs/ic.comp -o ic.spv`; =1, the one
+// the flake's package installs beside the binary), a call's pairs fire on
+// the GPU, through Vulkan: the shader is C's loop (nt_reduce), one
+// invocation firing one pair at a time on the same words, so what it leaves
+// is C's word for word and its count the one loop's (the first round: a
+// GPU's many cores do nothing yet). The net, the templates, the control
+// state and guided copying's stacks go to four buffers in memory both sides
+// see; the host dispatches, waits, makes the buffers bigger when a rule
+// could outgrow them, and dispatches again, until the shader stops where
+// C's loop would. Then the words come back to Bend's blocks.
+//
+// Vulkan is opened at run time (TELOMARE_IC_VULKAN's path, else
+// libvulkan.so.1 from the library path, else the package's beside the
+// binary), so nothing here is needed to build or to run without the GPU; its
+// few declarations are below, as vulkan_core.h has them. Anything missing
+// (no library, no device, no shader) says why on stderr once, and the
+// calls run on the CPU as without the variable.
+
+#include <dlfcn.h>
+
+// <vulkan>
+typedef u32 VkFlags;
+typedef u64 VkDeviceSize;
+typedef u32 VkBool32;
+typedef int VkResult;
+typedef struct VkInstance_T* VkInstance;
+typedef struct VkPhysicalDevice_T* VkPhysicalDevice;
+typedef struct VkDevice_T* VkDevice;
+typedef struct VkQueue_T* VkQueue;
+typedef struct VkCommandBuffer_T* VkCommandBuffer;
+typedef struct VkBuffer_T* VkBuffer;
+typedef struct VkDeviceMemory_T* VkDeviceMemory;
+typedef struct VkShaderModule_T* VkShaderModule;
+typedef struct VkDescriptorSetLayout_T* VkDescriptorSetLayout;
+typedef struct VkPipelineLayout_T* VkPipelineLayout;
+typedef struct VkPipeline_T* VkPipeline;
+typedef struct VkDescriptorPool_T* VkDescriptorPool;
+typedef struct VkDescriptorSet_T* VkDescriptorSet;
+typedef struct VkCommandPool_T* VkCommandPool;
+typedef struct VkFence_T* VkFence;
+typedef struct VkPipelineCache_T* VkPipelineCache;
+
+typedef struct VkApplicationInfo {
+  u32 sType; const void* pNext; const char* pApplicationName; u32 applicationVersion;
+  const char* pEngineName; u32 engineVersion; u32 apiVersion;
+} VkApplicationInfo;
+typedef struct VkInstanceCreateInfo {
+  u32 sType; const void* pNext; VkFlags flags; const VkApplicationInfo* pApplicationInfo;
+  u32 enabledLayerCount; const char* const* ppEnabledLayerNames;
+  u32 enabledExtensionCount; const char* const* ppEnabledExtensionNames;
+} VkInstanceCreateInfo;
+typedef struct VkDeviceQueueCreateInfo {
+  u32 sType; const void* pNext; VkFlags flags; u32 queueFamilyIndex; u32 queueCount;
+  const float* pQueuePriorities;
+} VkDeviceQueueCreateInfo;
+typedef struct VkDeviceCreateInfo {
+  u32 sType; const void* pNext; VkFlags flags; u32 queueCreateInfoCount;
+  const VkDeviceQueueCreateInfo* pQueueCreateInfos; u32 enabledLayerCount;
+  const char* const* ppEnabledLayerNames; u32 enabledExtensionCount;
+  const char* const* ppEnabledExtensionNames; const void* pEnabledFeatures;
+} VkDeviceCreateInfo;
+typedef struct VkExtent3D {
+  u32 width; u32 height; u32 depth;
+} VkExtent3D;
+typedef struct VkQueueFamilyProperties {
+  VkFlags queueFlags; u32 queueCount; u32 timestampValidBits; VkExtent3D minImageTransferGranularity;
+} VkQueueFamilyProperties;
+typedef struct VkMemoryType {
+  VkFlags propertyFlags; u32 heapIndex;
+} VkMemoryType;
+typedef struct VkMemoryHeap {
+  VkDeviceSize size; VkFlags flags;
+} VkMemoryHeap;
+typedef struct VkPhysicalDeviceMemoryProperties {
+  u32 memoryTypeCount; VkMemoryType memoryTypes[32]; u32 memoryHeapCount; VkMemoryHeap memoryHeaps[16];
+} VkPhysicalDeviceMemoryProperties;
+// VkPhysicalDeviceProperties' head (the rest is room)
+typedef struct VkPhysicalDeviceProperties {
+  u32 apiVersion; u32 driverVersion; u32 vendorID; u32 deviceID; u32 deviceType;
+  char deviceName[256]; u8 rest[4096];
+} VkPhysicalDeviceProperties;
+typedef struct VkBufferCreateInfo {
+  u32 sType; const void* pNext; VkFlags flags; VkDeviceSize size; VkFlags usage;
+  u32 sharingMode; u32 queueFamilyIndexCount; const u32* pQueueFamilyIndices;
+} VkBufferCreateInfo;
+typedef struct VkMemoryRequirements {
+  VkDeviceSize size; VkDeviceSize alignment; u32 memoryTypeBits;
+} VkMemoryRequirements;
+typedef struct VkMemoryAllocateInfo {
+  u32 sType; const void* pNext; VkDeviceSize allocationSize; u32 memoryTypeIndex;
+} VkMemoryAllocateInfo;
+typedef struct VkShaderModuleCreateInfo {
+  u32 sType; const void* pNext; VkFlags flags; size_t codeSize; const u32* pCode;
+} VkShaderModuleCreateInfo;
+typedef struct VkDescriptorSetLayoutBinding {
+  u32 binding; u32 descriptorType; u32 descriptorCount; VkFlags stageFlags; const void* pImmutableSamplers;
+} VkDescriptorSetLayoutBinding;
+typedef struct VkDescriptorSetLayoutCreateInfo {
+  u32 sType; const void* pNext; VkFlags flags; u32 bindingCount; const VkDescriptorSetLayoutBinding* pBindings;
+} VkDescriptorSetLayoutCreateInfo;
+typedef struct VkPipelineLayoutCreateInfo {
+  u32 sType; const void* pNext; VkFlags flags; u32 setLayoutCount; const VkDescriptorSetLayout* pSetLayouts;
+  u32 pushConstantRangeCount; const void* pPushConstantRanges;
+} VkPipelineLayoutCreateInfo;
+typedef struct VkPipelineShaderStageCreateInfo {
+  u32 sType; const void* pNext; VkFlags flags; u32 stage; VkShaderModule module; const char* pName;
+  const void* pSpecializationInfo;
+} VkPipelineShaderStageCreateInfo;
+typedef struct VkComputePipelineCreateInfo {
+  u32 sType; const void* pNext; VkFlags flags; VkPipelineShaderStageCreateInfo stage;
+  VkPipelineLayout layout; VkPipeline basePipelineHandle; int32_t basePipelineIndex;
+} VkComputePipelineCreateInfo;
+typedef struct VkDescriptorPoolSize {
+  u32 type; u32 descriptorCount;
+} VkDescriptorPoolSize;
+typedef struct VkDescriptorPoolCreateInfo {
+  u32 sType; const void* pNext; VkFlags flags; u32 maxSets; u32 poolSizeCount; const VkDescriptorPoolSize* pPoolSizes;
+} VkDescriptorPoolCreateInfo;
+typedef struct VkDescriptorSetAllocateInfo {
+  u32 sType; const void* pNext; VkDescriptorPool descriptorPool; u32 descriptorSetCount;
+  const VkDescriptorSetLayout* pSetLayouts;
+} VkDescriptorSetAllocateInfo;
+typedef struct VkDescriptorBufferInfo {
+  VkBuffer buffer; VkDeviceSize offset; VkDeviceSize range;
+} VkDescriptorBufferInfo;
+typedef struct VkWriteDescriptorSet {
+  u32 sType; const void* pNext; VkDescriptorSet dstSet; u32 dstBinding; u32 dstArrayElement;
+  u32 descriptorCount; u32 descriptorType; const void* pImageInfo; const VkDescriptorBufferInfo* pBufferInfo;
+  const void* pTexelBufferView;
+} VkWriteDescriptorSet;
+typedef struct VkCommandPoolCreateInfo {
+  u32 sType; const void* pNext; VkFlags flags; u32 queueFamilyIndex;
+} VkCommandPoolCreateInfo;
+typedef struct VkCommandBufferAllocateInfo {
+  u32 sType; const void* pNext; VkCommandPool commandPool; u32 level; u32 commandBufferCount;
+} VkCommandBufferAllocateInfo;
+typedef struct VkCommandBufferBeginInfo {
+  u32 sType; const void* pNext; VkFlags flags; const void* pInheritanceInfo;
+} VkCommandBufferBeginInfo;
+typedef struct VkFenceCreateInfo {
+  u32 sType; const void* pNext; VkFlags flags;
+} VkFenceCreateInfo;
+typedef struct VkSubmitInfo {
+  u32 sType; const void* pNext; u32 waitSemaphoreCount; const void* pWaitSemaphores;
+  const VkFlags* pWaitDstStageMask; u32 commandBufferCount; const VkCommandBuffer* pCommandBuffers;
+  u32 signalSemaphoreCount; const void* pSignalSemaphores;
+} VkSubmitInfo;
+typedef struct VkMemoryBarrier {
+  u32 sType; const void* pNext; VkFlags srcAccessMask; VkFlags dstAccessMask;
+} VkMemoryBarrier;
+
+#define NG_API_1_1        0x401000u
+#define NG_ST_APP         0u
+#define NG_ST_INSTANCE    1u
+#define NG_ST_QUEUE       2u
+#define NG_ST_DEVICE      3u
+#define NG_ST_SUBMIT      4u
+#define NG_ST_ALLOC       5u
+#define NG_ST_FENCE       8u
+#define NG_ST_BUFFER      12u
+#define NG_ST_SHADER      16u
+#define NG_ST_STAGE       18u
+#define NG_ST_COMPUTE     29u
+#define NG_ST_PLAYOUT     30u
+#define NG_ST_DSLAYOUT    32u
+#define NG_ST_DPOOL       33u
+#define NG_ST_DSALLOC     34u
+#define NG_ST_DSWRITE     35u
+#define NG_ST_CPOOL       39u
+#define NG_ST_CBALLOC     40u
+#define NG_ST_CBBEGIN     42u
+#define NG_ST_BARRIER     46u
+#define NG_QUEUE_COMPUTE  0x2u
+#define NG_MEM_VISIBLE    0x2u
+#define NG_MEM_COHERENT   0x4u
+#define NG_MEM_CACHED     0x8u
+#define NG_USE_STORAGE    0x20u
+#define NG_DESC_STORAGE   7u
+#define NG_STAGE_COMPUTE  0x20u
+#define NG_BIND_COMPUTE   1u
+#define NG_PIPE_COMPUTE   0x800u
+#define NG_PIPE_HOST      0x4000u
+#define NG_ACC_SHADER_W   0x40u
+#define NG_ACC_HOST_R     0x2000u
+#define NG_CB_ONCE        0x1u
+#define NG_CP_RESET       0x2u
+#define NG_DEV_INTEGRATED 1u
+#define NG_DEV_DISCRETE   2u
+// </vulkan>
+
+typedef void (*NgFn)(void);
+typedef NgFn (*PFN_ngGetProc)(VkInstance, const char*);
+
+// One buffer, mapped for good.
+typedef struct {
+  VkBuffer b;
+  VkDeviceMemory m;
+  u32* p;
+  u64 bytes;
+} NgBuf;
+
+static struct {
+  int state;  // 0 not tried, 1 ready, -1 off
+  VkInstance inst;
+  VkPhysicalDevice pd;
+  VkDevice dev;
+  VkQueue q;
+  u32 qf, memtype;
+  VkDescriptorSetLayout dsl;
+  VkPipelineLayout pl;
+  VkPipeline pipe;
+  VkDescriptorPool dp;
+  VkDescriptorSet ds;
+  VkCommandPool cp;
+  VkCommandBuffer cb;
+  VkFence fence;
+  NgBuf buf[4];  // the agents, the templates, the control state, the work
+  u32 budget;
+  u64 calls, dispatches, rooms, fired;
+  VkResult (*CreateInstance)(const VkInstanceCreateInfo*, const void*, VkInstance*);
+  VkResult (*EnumeratePhysicalDevices)(VkInstance, u32*, VkPhysicalDevice*);
+  void (*GetPhysicalDeviceProperties)(VkPhysicalDevice, VkPhysicalDeviceProperties*);
+  void (*GetPhysicalDeviceQueueFamilyProperties)(VkPhysicalDevice, u32*, VkQueueFamilyProperties*);
+  void (*GetPhysicalDeviceMemoryProperties)(VkPhysicalDevice, VkPhysicalDeviceMemoryProperties*);
+  VkResult (*CreateDevice)(VkPhysicalDevice, const VkDeviceCreateInfo*, const void*, VkDevice*);
+  void (*GetDeviceQueue)(VkDevice, u32, u32, VkQueue*);
+  VkResult (*CreateBuffer)(VkDevice, const VkBufferCreateInfo*, const void*, VkBuffer*);
+  void (*DestroyBuffer)(VkDevice, VkBuffer, const void*);
+  void (*GetBufferMemoryRequirements)(VkDevice, VkBuffer, VkMemoryRequirements*);
+  VkResult (*AllocateMemory)(VkDevice, const VkMemoryAllocateInfo*, const void*, VkDeviceMemory*);
+  void (*FreeMemory)(VkDevice, VkDeviceMemory, const void*);
+  VkResult (*BindBufferMemory)(VkDevice, VkBuffer, VkDeviceMemory, VkDeviceSize);
+  VkResult (*MapMemory)(VkDevice, VkDeviceMemory, VkDeviceSize, VkDeviceSize, VkFlags, void**);
+  VkResult (*CreateShaderModule)(VkDevice, const VkShaderModuleCreateInfo*, const void*, VkShaderModule*);
+  VkResult (*CreateDescriptorSetLayout)(VkDevice, const VkDescriptorSetLayoutCreateInfo*, const void*, VkDescriptorSetLayout*);
+  VkResult (*CreatePipelineLayout)(VkDevice, const VkPipelineLayoutCreateInfo*, const void*, VkPipelineLayout*);
+  VkResult (*CreateComputePipelines)(VkDevice, VkPipelineCache, u32, const VkComputePipelineCreateInfo*, const void*, VkPipeline*);
+  VkResult (*CreateDescriptorPool)(VkDevice, const VkDescriptorPoolCreateInfo*, const void*, VkDescriptorPool*);
+  VkResult (*AllocateDescriptorSets)(VkDevice, const VkDescriptorSetAllocateInfo*, VkDescriptorSet*);
+  void (*UpdateDescriptorSets)(VkDevice, u32, const VkWriteDescriptorSet*, u32, const void*);
+  VkResult (*CreateCommandPool)(VkDevice, const VkCommandPoolCreateInfo*, const void*, VkCommandPool*);
+  VkResult (*AllocateCommandBuffers)(VkDevice, const VkCommandBufferAllocateInfo*, VkCommandBuffer*);
+  VkResult (*BeginCommandBuffer)(VkCommandBuffer, const VkCommandBufferBeginInfo*);
+  VkResult (*EndCommandBuffer)(VkCommandBuffer);
+  VkResult (*ResetCommandBuffer)(VkCommandBuffer, VkFlags);
+  void (*CmdBindPipeline)(VkCommandBuffer, u32, VkPipeline);
+  void (*CmdBindDescriptorSets)(VkCommandBuffer, u32, VkPipelineLayout, u32, u32, const VkDescriptorSet*, u32, const u32*);
+  void (*CmdDispatch)(VkCommandBuffer, u32, u32, u32);
+  void (*CmdPipelineBarrier)(VkCommandBuffer, VkFlags, VkFlags, VkFlags, u32, const VkMemoryBarrier*, u32, const void*, u32, const void*);
+  VkResult (*CreateFence)(VkDevice, const VkFenceCreateInfo*, const void*, VkFence*);
+  VkResult (*ResetFences)(VkDevice, u32, const VkFence*);
+  VkResult (*WaitForFences)(VkDevice, u32, const VkFence*, VkBool32, u64);
+  VkResult (*QueueSubmit)(VkQueue, u32, const VkSubmitInfo*, VkFence);
+} ng;
+
+static bool ng_off(const char* why) {
+  fprintf(stderr, "telomare: TELOMARE_IC_GPU: %s; the CPU runs the net\n", why);
+  ng.state = -1;
+  return false;
+}
+
+// A host-visible, coherent buffer of at least `bytes`, mapped.
+static bool ng_buf(NgBuf* nb, u64 bytes) {
+  VkBufferCreateInfo bi = {NG_ST_BUFFER, NULL, 0, bytes, NG_USE_STORAGE, 0, 0, NULL};
+  if (ng.CreateBuffer(ng.dev, &bi, NULL, &nb->b) != 0) {
+    return false;
+  }
+  VkMemoryRequirements mr;
+  ng.GetBufferMemoryRequirements(ng.dev, nb->b, &mr);
+  if (!(mr.memoryTypeBits & (1u << ng.memtype))) {
+    return false;
+  }
+  VkMemoryAllocateInfo ai = {NG_ST_ALLOC, NULL, mr.size, ng.memtype};
+  if (ng.AllocateMemory(ng.dev, &ai, NULL, &nb->m) != 0) {
+    return false;
+  }
+  if (ng.BindBufferMemory(ng.dev, nb->b, nb->m, 0) != 0) {
+    return false;
+  }
+  void* p;
+  if (ng.MapMemory(ng.dev, nb->m, 0, ~0ull, 0, &p) != 0) {
+    return false;
+  }
+  nb->p = (u32*)p;
+  nb->bytes = bytes;
+  return true;
+}
+
+static void ng_unbuf(NgBuf* nb) {
+  if (nb->b != NULL) {
+    ng.DestroyBuffer(ng.dev, nb->b, NULL);
+    ng.FreeMemory(ng.dev, nb->m, NULL);  // unmaps it
+  }
+  nb->b = NULL;
+  nb->m = NULL;
+  nb->p = NULL;
+  nb->bytes = 0;
+}
+
+// The descriptor set over the four buffers, after any of them changed.
+static void ng_bind(void) {
+  VkDescriptorBufferInfo bi[4];
+  VkWriteDescriptorSet w[4];
+  for (u32 i = 0; i < 4; i += 1) {
+    bi[i] = (VkDescriptorBufferInfo){ng.buf[i].b, 0, ~0ull};
+    w[i] = (VkWriteDescriptorSet){NG_ST_DSWRITE, NULL, ng.ds, i, 0, 1, NG_DESC_STORAGE, NULL, &bi[i], NULL};
+  }
+  ng.UpdateDescriptorSets(ng.dev, 4, w, 0, NULL);
+}
+
+// Buffer i with room for `bytes`, keeping its first `keep` bytes and
+// zeroing the rest; false if the GPU has no such buffer.
+static bool ng_room(u32 i, u64 bytes, u64 keep) {
+  NgBuf* nb = &ng.buf[i];
+  if (nb->bytes >= bytes) {
+    return true;
+  }
+  u64 want = nb->bytes ? nb->bytes : 4096;
+  while (want < bytes) {
+    want *= 2;
+  }
+  if (want > 0xFFFFFFFFull) {
+    return false;
+  }
+  NgBuf nw = {0};
+  if (!ng_buf(&nw, want)) {
+    return false;
+  }
+  if (keep > 0) {
+    memcpy(nw.p, nb->p, keep);
+  }
+  memset((u8*)nw.p + keep, 0, want - keep);
+  ng_unbuf(nb);
+  *nb = nw;
+  ng_bind();
+  return true;
+}
+
+#define NG_LOAD(f) (*(NgFn*)&ng.f = gp(ng.inst, "vk" #f))
+
+// A file beside the binary's directory (the flake's package installs the
+// shader as share/telomare/ic.spv and the Vulkan loader as
+// lib/libvulkan.so.1 beside bin/), into buf.
+static const char* ng_beside(char* buf, size_t n, const char* rel) {
+  ssize_t k = readlink("/proc/self/exe", buf, n - 1);
+  if (k <= 0) {
+    return NULL;
+  }
+  buf[k] = 0;
+  char* slash = strrchr(buf, '/');
+  if (slash == NULL || (size_t)(slash - buf) + strlen(rel) + 2 > n) {
+    return NULL;
+  }
+  strcpy(slash + 1, rel);
+  return buf;
+}
+
+static bool ng_open(void) {
+  static char spvb[4096], libb[4096];
+  const char* spv = getenv("TELOMARE_IC_GPU");
+  if (spv != NULL && strcmp(spv, "1") == 0) {
+    spv = ng_beside(spvb, sizeof spvb, "../share/telomare/ic.spv");
+  }
+  const char* lib = getenv("TELOMARE_IC_VULKAN");
+  void* h = dlopen(lib ? lib : "libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
+  if (h == NULL && lib == NULL && ng_beside(libb, sizeof libb, "../lib/libvulkan.so.1") != NULL) {
+    h = dlopen(libb, RTLD_NOW | RTLD_LOCAL);
+  }
+  if (h == NULL) {
+    return ng_off("no Vulkan library (libvulkan.so.1; TELOMARE_IC_VULKAN names one)");
+  }
+  PFN_ngGetProc gp = (PFN_ngGetProc)dlsym(h, "vkGetInstanceProcAddr");
+  if (gp == NULL) {
+    return ng_off("no vkGetInstanceProcAddr");
+  }
+  ng.inst = NULL;
+  NG_LOAD(CreateInstance);
+  VkApplicationInfo app = {NG_ST_APP, NULL, "telomare", 1, "telomare", 1, NG_API_1_1};
+  VkInstanceCreateInfo ii = {NG_ST_INSTANCE, NULL, 0, &app, 0, NULL, 0, NULL};
+  if (ng.CreateInstance == NULL || ng.CreateInstance(&ii, NULL, &ng.inst) != 0) {
+    return ng_off("no Vulkan instance");
+  }
+  NG_LOAD(EnumeratePhysicalDevices); NG_LOAD(GetPhysicalDeviceProperties);
+  NG_LOAD(GetPhysicalDeviceQueueFamilyProperties); NG_LOAD(GetPhysicalDeviceMemoryProperties);
+  NG_LOAD(CreateDevice); NG_LOAD(GetDeviceQueue); NG_LOAD(CreateBuffer); NG_LOAD(DestroyBuffer);
+  NG_LOAD(GetBufferMemoryRequirements); NG_LOAD(AllocateMemory); NG_LOAD(FreeMemory);
+  NG_LOAD(BindBufferMemory); NG_LOAD(MapMemory); NG_LOAD(CreateShaderModule);
+  NG_LOAD(CreateDescriptorSetLayout); NG_LOAD(CreatePipelineLayout); NG_LOAD(CreateComputePipelines);
+  NG_LOAD(CreateDescriptorPool); NG_LOAD(AllocateDescriptorSets); NG_LOAD(UpdateDescriptorSets);
+  NG_LOAD(CreateCommandPool); NG_LOAD(AllocateCommandBuffers); NG_LOAD(BeginCommandBuffer);
+  NG_LOAD(EndCommandBuffer); NG_LOAD(ResetCommandBuffer); NG_LOAD(CmdBindPipeline);
+  NG_LOAD(CmdBindDescriptorSets); NG_LOAD(CmdDispatch); NG_LOAD(CmdPipelineBarrier);
+  NG_LOAD(CreateFence); NG_LOAD(ResetFences); NG_LOAD(WaitForFences); NG_LOAD(QueueSubmit);
+  // A discrete GPU first, then an integrated one, with a compute queue and
+  // memory both sides see (cached for the host's reads when it has some).
+  VkPhysicalDevice pds[16];
+  u32 n = 16;
+  ng.EnumeratePhysicalDevices(ng.inst, &n, pds);
+  int best = -1, rank = 0;
+  u32 bqf = 0;
+  static VkPhysicalDeviceProperties pp;
+  for (u32 d = 0; d < n; d += 1) {
+    ng.GetPhysicalDeviceProperties(pds[d], &pp);
+    int r = pp.deviceType == NG_DEV_DISCRETE ? 2 : pp.deviceType == NG_DEV_INTEGRATED ? 1 : 0;
+    VkQueueFamilyProperties qs[16];
+    u32 nq = 16;
+    ng.GetPhysicalDeviceQueueFamilyProperties(pds[d], &nq, qs);
+    for (u32 f = 0; f < nq; f += 1) {
+      if ((qs[f].queueFlags & NG_QUEUE_COMPUTE) && r > rank) {
+        best = (int)d;
+        rank = r;
+        bqf = f;
+        break;
+      }
+    }
+  }
+  if (best < 0) {
+    return ng_off("no GPU with a compute queue");
+  }
+  ng.pd = pds[best];
+  ng.qf = bqf;
+  ng.GetPhysicalDeviceProperties(ng.pd, &pp);
+  VkPhysicalDeviceMemoryProperties mp;
+  ng.GetPhysicalDeviceMemoryProperties(ng.pd, &mp);
+  int mt = -1;
+  for (u32 want = 0; want < 2 && mt < 0; want += 1) {
+    u32 need = NG_MEM_VISIBLE | NG_MEM_COHERENT | (want == 0 ? NG_MEM_CACHED : 0);
+    for (u32 t = 0; t < mp.memoryTypeCount; t += 1) {
+      if ((mp.memoryTypes[t].propertyFlags & need) == need) {
+        mt = (int)t;
+        break;
+      }
+    }
+  }
+  if (mt < 0) {
+    return ng_off("no memory both sides see");
+  }
+  ng.memtype = (u32)mt;
+  float prio = 1.0f;
+  VkDeviceQueueCreateInfo qi = {NG_ST_QUEUE, NULL, 0, ng.qf, 1, &prio};
+  VkDeviceCreateInfo di = {NG_ST_DEVICE, NULL, 0, 1, &qi, 0, NULL, 0, NULL, NULL};
+  if (ng.CreateDevice(ng.pd, &di, NULL, &ng.dev) != 0) {
+    return ng_off("no Vulkan device");
+  }
+  ng.GetDeviceQueue(ng.dev, ng.qf, 0, &ng.q);
+  // The shader.
+  FILE* f = spv ? fopen(spv, "rb") : NULL;
+  if (f == NULL) {
+    return ng_off("cannot read the shader");
+  }
+  fseek(f, 0, SEEK_END);
+  long len = ftell(f);
+  fseek(f, 0, SEEK_SET);
+  u32* code = malloc(len > 0 ? (size_t)len : 4);
+  bool ok = len > 0 && len % 4 == 0 && fread(code, 1, (size_t)len, f) == (size_t)len;
+  fclose(f);
+  if (!ok) {
+    free(code);
+    return ng_off("cannot read the shader");
+  }
+  VkShaderModule sm;
+  VkShaderModuleCreateInfo si = {NG_ST_SHADER, NULL, 0, (size_t)len, code};
+  VkResult sr = ng.CreateShaderModule(ng.dev, &si, NULL, &sm);
+  free(code);
+  if (sr != 0) {
+    return ng_off("the shader is not SPIR-V the device takes");
+  }
+  VkDescriptorSetLayoutBinding lb[4];
+  for (u32 i = 0; i < 4; i += 1) {
+    lb[i] = (VkDescriptorSetLayoutBinding){i, NG_DESC_STORAGE, 1, NG_STAGE_COMPUTE, NULL};
+  }
+  VkDescriptorSetLayoutCreateInfo li = {NG_ST_DSLAYOUT, NULL, 0, 4, lb};
+  VkPipelineLayoutCreateInfo pli = {NG_ST_PLAYOUT, NULL, 0, 1, &ng.dsl, 0, NULL};
+  if (ng.CreateDescriptorSetLayout(ng.dev, &li, NULL, &ng.dsl) != 0
+      || ng.CreatePipelineLayout(ng.dev, &pli, NULL, &ng.pl) != 0) {
+    return ng_off("no pipeline layout");
+  }
+  VkComputePipelineCreateInfo ci = {NG_ST_COMPUTE, NULL, 0,
+    {NG_ST_STAGE, NULL, 0, NG_STAGE_COMPUTE, sm, "main", NULL}, ng.pl, NULL, -1};
+  if (ng.CreateComputePipelines(ng.dev, NULL, 1, &ci, NULL, &ng.pipe) != 0) {
+    return ng_off("no compute pipeline");
+  }
+  VkDescriptorPoolSize ps = {NG_DESC_STORAGE, 4};
+  VkDescriptorPoolCreateInfo dpi = {NG_ST_DPOOL, NULL, 0, 1, 1, &ps};
+  VkDescriptorSetAllocateInfo dai = {NG_ST_DSALLOC, NULL, NULL, 1, &ng.dsl};
+  if (ng.CreateDescriptorPool(ng.dev, &dpi, NULL, &ng.dp) != 0) {
+    return ng_off("no descriptor pool");
+  }
+  dai.descriptorPool = ng.dp;
+  if (ng.AllocateDescriptorSets(ng.dev, &dai, &ng.ds) != 0) {
+    return ng_off("no descriptor set");
+  }
+  VkCommandPoolCreateInfo cpi = {NG_ST_CPOOL, NULL, NG_CP_RESET, ng.qf};
+  VkCommandBufferAllocateInfo cai = {NG_ST_CBALLOC, NULL, NULL, 0, 1};
+  VkFenceCreateInfo fi = {NG_ST_FENCE, NULL, 0};
+  if (ng.CreateCommandPool(ng.dev, &cpi, NULL, &ng.cp) != 0) {
+    return ng_off("no command pool");
+  }
+  cai.commandPool = ng.cp;
+  if (ng.AllocateCommandBuffers(ng.dev, &cai, &ng.cb) != 0 || ng.CreateFence(ng.dev, &fi, NULL, &ng.fence) != 0) {
+    return ng_off("no command buffer");
+  }
+  if (!ng_buf(&ng.buf[0], 4096) || !ng_buf(&ng.buf[1], 4096) || !ng_buf(&ng.buf[2], 4096)
+      || !ng_buf(&ng.buf[3], 4096)) {
+    return ng_off("no buffers");
+  }
+  ng_bind();
+  const char* b = getenv("TELOMARE_IC_GPU_BUDGET");
+  ng.budget = b ? (u32)strtoul(b, NULL, 10) : 1u << 18;
+  ng.budget = ng.budget ? ng.budget : 1;
+  if (nt_report()) {
+    fprintf(stderr, "ic gpu: %s, memory type %u\n", pp.deviceName, ng.memtype);
+  }
+  ng.state = 1;
+  return true;
+}
+
+static bool ng_ready(void) {
+  if (ng.state == 0) {
+    ng_open();
+  }
+  return ng.state == 1;
+}
+
+// The control state's words (ic.comp's Ctl).
+enum { NG_SP, NG_BUMP, NG_FREE, NG_LABEL, NG_FUEL, NG_ERR, NG_CAP, NG_WHY, NG_ROOM, NG_WROOM,
+       NG_BUDGET, NG_STOP, NG_FIRED, NG_WANT, NG_WWANT };
+enum { NG_DONE, NG_ROOMS = 2, NG_MORE };
+
+// One dispatch of the shader, waited for.
+static void ng_dispatch(void) {
+  VkCommandBufferBeginInfo bi = {NG_ST_CBBEGIN, NULL, NG_CB_ONCE, NULL};
+  VkMemoryBarrier mb = {NG_ST_BARRIER, NULL, NG_ACC_SHADER_W, NG_ACC_HOST_R};
+  ng.ResetCommandBuffer(ng.cb, 0);
+  ng.BeginCommandBuffer(ng.cb, &bi);
+  ng.CmdBindPipeline(ng.cb, NG_BIND_COMPUTE, ng.pipe);
+  ng.CmdBindDescriptorSets(ng.cb, NG_BIND_COMPUTE, ng.pl, 0, 1, &ng.ds, 0, NULL);
+  ng.CmdDispatch(ng.cb, 1, 1, 1);
+  ng.CmdPipelineBarrier(ng.cb, NG_PIPE_COMPUTE, NG_PIPE_HOST, 0, 1, &mb, 0, NULL, 0, NULL);
+  ng.EndCommandBuffer(ng.cb);
+  VkSubmitInfo si = {NG_ST_SUBMIT, NULL, 0, NULL, NULL, 1, &ng.cb, 0, NULL};
+  ng.ResetFences(ng.dev, 1, &ng.fence);
+  ng.QueueSubmit(ng.q, 1, &si, ng.fence);
+  ng.WaitForFences(ng.dev, 1, &ng.fence, 1, ~0ull);
+  ng.dispatches += 1;
+}
+
+// A call on the GPU; false if there is none (the CPU runs it).
+static bool ng_reduce(Nt* x) {
+  if (!ng_ready()) {
+    return false;
+  }
+  ng.calls += 1;
+  u64 net = (u64)x->cap * 32;
+  if (!ng_room(0, net * 4, 0) || !ng_room(1, (u64)x->tw * 4, 0) || !ng_room(2, 64, 0)) {
+    return ng_off("the net does not fit a buffer");
+  }
+  memcpy(ng.buf[0].p, x->m, net);
+  memset((u8*)ng.buf[0].p + net, 0, ng.buf[0].bytes - net);
+  memcpy(ng.buf[1].p, x->t, (u64)x->tw * 4);
+  u32* c = ng.buf[2].p;
+  c[NG_SP] = x->sp; c[NG_BUMP] = x->bump; c[NG_FREE] = x->free; c[NG_LABEL] = x->label;
+  c[NG_FUEL] = x->fuel; c[NG_ERR] = x->err; c[NG_CAP] = x->cap; c[NG_WHY] = x->why;
+  for (;;) {
+    c[NG_ROOM] = (u32)(ng.buf[0].bytes / 32);
+    c[NG_WROOM] = (u32)(ng.buf[3].bytes / 4);
+    c[NG_BUDGET] = ng.budget;
+    ng_dispatch();
+    ng.fired += c[NG_FIRED];
+    u32 stop = c[NG_STOP];
+    if (stop == NG_MORE) {
+      continue;
+    }
+    if (stop == NG_ROOMS) {
+      // the agents kept, the work's stacks not (a walk starts them empty)
+      ng.rooms += 1;
+      if (c[NG_WANT] == 0xFFFFFFFFu || !ng_room(0, (u64)c[NG_WANT] * 32, ng.buf[0].bytes)
+          || !ng_room(3, (u64)c[NG_WWANT] * 4, 0)) {
+        fprintf(stderr, "telomare: the net outgrew the GPU's buffers\n");
+        abort();
+      }
+      continue;
+    }
+    break;
+  }
+  // The words back to Bend's blocks, grown as C's would have.
+  while (x->cap < c[NG_CAP]) {
+    nt_grow(x);
+  }
+  memcpy(x->m, ng.buf[0].p, (u64)x->cap * 32);
+  memcpy(x->t, ng.buf[1].p, (u64)x->tw * 4);
+  x->sp = c[NG_SP]; x->bump = c[NG_BUMP]; x->free = c[NG_FREE]; x->label = c[NG_LABEL];
+  x->fuel = c[NG_FUEL]; x->err = c[NG_ERR]; x->why = c[NG_WHY];
+  return true;
+}
+
+static void ng_report(void) {
+  if (ng.state == 1 && nt_report()) {
+    fprintf(stderr, "ic gpu: %llu calls, %llu dispatches, %llu pairs fired, %llu bigger buffers\n",
+            (unsigned long long)ng.calls, (unsigned long long)ng.dispatches, (unsigned long long)ng.fired,
+            (unsigned long long)ng.rooms);
+  }
+}
+
+static bool ng_wanted(void) {
+  return getenv("TELOMARE_IC_GPU") != NULL && ng.state >= 0;
+}
+
 // --meter keeps a run on the one loop (nt.one_loop, Native.bend: the user's
 // decision, 2026-12-01), so the count it prints is IC.bend's.
 static int nt_one;
@@ -6003,6 +6622,19 @@ static void __attribute__((constructor)) nt_one_loop_use(void) {
 }
 
 static void nt_loop(Nt* x) {
+  // the GPU's loop is the one loop's, so --meter keeps it
+  if (ng_wanted()) {
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    if (ng_reduce(x)) {
+      if (nt_report()) {
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+        fprintf(stderr, "ic gpu: %.2f ms\n", (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6);
+        ng_report();
+      }
+      return;
+    }
+  }
   u32 n = nt_one ? 0 : ntp_threads();
   if (n > 0) {
     ntp_reduce(x, n);
@@ -6038,6 +6670,7 @@ Term nt_reduce_run(Env e, Term* f, IoWork* w) {
     x.fuel  = (u32)f[6];
     x.err   = (u32)f[7];
     x.cap   = (u32)f[8];
+    x.tw    = 1u << blk_cls(f[1]);
     nt_loop(&x);
     free(x.js);
     free(x.vs);

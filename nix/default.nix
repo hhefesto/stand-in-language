@@ -19,7 +19,7 @@ let
       ;
   };
   devShells = import ./devshell.nix {
-    inherit pkgs bend;
+    inherit pkgs bend leanPkgs;
     inherit (project) bendtt;
   };
   tools = import ./tools.nix {

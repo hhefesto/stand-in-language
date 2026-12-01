@@ -262,6 +262,13 @@ let
       ${script}
     '';
 
+  # The GPU's shader (P8 N5): bend/effs/ic.comp in SPIR-V, which
+  # TELOMARE_IC_GPU=1 runs from share/telomare beside the binary, with the
+  # Vulkan loader the package links into lib/ (ic.c opens it at run time).
+  icSpv = leanPkgs.runCommand "ic-spv" { nativeBuildInputs = [ leanPkgs.glslang ]; } ''
+    glslangValidator -V ${bendSrc}/bend/effs/ic.comp -o $out
+  '';
+
   # The `telomare` command, compiled to a native binary: bend/Native.bend,
   # which is bend/Main.bend's command with the IC's loop in C; the REPL,
   # `telomare-repl` (bend/Repl.bend), under rlwrap at a terminal for the line
@@ -270,7 +277,9 @@ let
   # binary cache, where corepkgs would build a C compiler for it); and the
   # language server, `telomare-lsp` (bend/Lsp.bend).
   telomare = bendCommand "telomare" bendSrc ''
-    mkdir -p $out/bin $out/libexec
+    mkdir -p $out/bin $out/libexec $out/share/telomare $out/lib
+    cp ${icSpv} $out/share/telomare/ic.spv
+    ln -s ${leanPkgs.vulkan-loader}/lib/libvulkan.so.1 $out/lib/libvulkan.so.1
     bend bend/Native.bend -o $out/bin/telomare
     bend bend/Repl.bend -o $out/libexec/telomare-repl
     bend bend/Lsp.bend -o $out/bin/telomare-lsp
@@ -296,7 +305,7 @@ let
   '';
 in
 {
-  inherit telomare bendtt;
+  inherit telomare bendtt icSpv;
 
   # The command against what haskell-final printed (test/golden).
   goldens = pkgs.runCommand "goldens" { } ''
@@ -333,13 +342,15 @@ in
     touch $out
   '';
 
-  # bend/effs/ic.c's generated parts are what bend/dev/genic.bend prints, from
-  # IC.bend's dispatch and bend/Rules.bend's table (built: interpreted, it runs
-  # out of stack reading ic.c).
+  # bend/effs/ic.c's and the GPU's ic.comp's generated parts are what
+  # bend/dev/genic.bend prints, from IC.bend's dispatch and bend/Rules.bend's
+  # table (built: interpreted, it runs out of stack reading ic.c).
   icGenerated = bendCommand "ic-generated" bendSrc ''
     bend bend/dev/genic.bend -o genic
     ./genic > ic.c.generated
     diff bend/effs/ic.c ic.c.generated
+    ./genic bend/effs/ic.comp > ic.comp.generated
+    diff bend/effs/ic.comp ic.comp.generated
     touch $out
   '';
 
