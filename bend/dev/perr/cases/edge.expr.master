@@ -571,7 +571,7 @@ expecting end of input
 2 |  x)
   |  ^
 unexpected 'x'
-expecting ')' or ','
+expecting ')', ',', or ':'
 == 96
 2:14:
   |

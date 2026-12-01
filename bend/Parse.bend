@@ -41,6 +41,7 @@ type Frame is Data:
           +args: List<&2, S.Parsed()>, +after: List<&2, Lx.Tok>}
   FParen{+loc: L.Loc}
   FPair{+loc: L.Loc, +a: S.Parsed()}
+  FAnn{+loc: L.Loc, +e: S.Parsed()}
   FRec1{+loc: L.Loc}
   FRec2{+loc: L.Loc, +t: S.Parsed()}
   FRec3{+loc: L.Loc, +t: S.Parsed(), +r: S.Parsed()}
@@ -583,10 +584,24 @@ def paren.got(+toks: List<&2, Lx.Tok>, stack: List<&2, Frame>, loc: L.Loc, a: S.
   match t:
     case Lx.Tok{Lx.KSym{44}, at, ws, nl}:
       PS{next(toks), FPair{loc, a} <> stack, Want{GLong{False{}}}}
+    case Lx.Tok{Lx.KSym{58}, at, ws, nl}:
+      PS{next(toks), FAnn{loc, a} <> stack, Want{GLong{False{}}}}
     case Lx.Tok{Lx.KSym{41}, at, ws, nl}:
       got.term(next(toks), stack, a)
     case _:
-      bad(toks, stack, "\",\" or \")\"")
+      bad(toks, stack, "\",\", \":\" or \")\"")
+
+# `(e : T)` (parseAnnotatedExpr): a refinement check on e, as a let's
+# `v : T = e` is, spanning from the `(` to where the space after the `)`
+# stops (captureSourceSpan around parens).
+def ann.close(+toks: List<&2, Lx.Tok>, stack: List<&2, Frame>, +loc: L.Loc, e: S.Parsed(),
+              tc: S.Parsed(), ok: Bool) -> PS:
+  match ok:
+    case True{}:
+      got.term(next(toks), stack,
+               S.SCheck{span.end(loc, tok.ws(peek(next(toks)))), L.KRefine{}, tc, e})
+    case False{}:
+      bad(toks, stack, "\")\"")
 
 def list.got(+toks: List<&2, Lx.Tok>, stack: List<&2, Frame>, loc: L.Loc,
              xs: List<&2, S.Parsed()>, t: Lx.Tok) -> PS:
@@ -701,6 +716,8 @@ def got(+file: String, fr: Frame, v: Val, +toks: List<&2, Lx.Tok>, stack: List<&
       paren.got(toks, stack, loc, as.term(v), peek(toks))
     case FPair{loc, a}:
       close(41, toks, stack, S.SPair{loc, a, as.term(v)})
+    case FAnn{loc, e}:
+      ann.close(toks, stack, loc, e, as.term(v), is.sym(41, peek(toks)))
     case FRec1{loc}:
       sep.sym(44, toks, FRec2{loc, as.term(v)}, stack)
     case FRec2{loc, t}:

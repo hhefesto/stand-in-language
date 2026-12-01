@@ -581,7 +581,7 @@ expecting end of input, letter, or list assignment names
 2 |  x)
   |  ^
 unexpected 'x'
-expecting ')' or ','
+expecting ')', ',', or ':'
 == 96
 OK
 == 97

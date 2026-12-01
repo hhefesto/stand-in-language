@@ -688,7 +688,8 @@ failing predicate falls through to the next alternative. A definition
 `x : P = e` and a lambda parameter `\(x : P) -> e` have no alternative to fall
 to, so a failing predicate aborts with the value that failed it. A pattern may
 not bind a name twice, and a predicate may not mention a name its own pattern
-binds.
+binds. An expression may carry one inline, `(e : P)` (master's `4e970407`):
+like `x : P = e`, it is checked statically and is `e` itself.
 
 ```telomare
 classify = \n -> case n of
@@ -702,6 +703,7 @@ classify = \n -> case n of
 | `\p1 p2 -> e` | `LamPatF` | nested `LamF`, with cases for patterns |
 | `let defs in e` | `LetSugarF` | `LetUPF` |
 | `x : T = e` | annotated `SingleDefF` | `CheckF T e` |
+| `(e : T)` | `CheckF T e` | `CheckF T e` |
 | `[a, b] = e` | `ListDefF` | one binding per name |
 | `import ...` | `ModuleImportItem ImportDecl` | `ExpandedModuleImport ImportDecl` |
 | `case e of ...` | `CaseUPF` | lowered later by `Telomare.Desugar` |

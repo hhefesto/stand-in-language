@@ -581,7 +581,7 @@ t:2:2:
 2 |  x)
   |  ^
 unexpected 'x'
-expecting ')' or ','
+expecting ')', ',', or ':'
 == 96
 OK
 == 97

@@ -100,6 +100,11 @@ case_ eal-refused.telc-run test/programs/eal-refused.telc ''
 repl_ repl.succ 'succ 7'
 repl_ repl.factorial 'c2d (factorial 4)'
 repl_ repl.pair '(4, 5)'
+# An inline refinement (master's 4e970407, its three RefinementTests): one
+# that holds is the expression, one that fails is refused statically.
+repl_ repl.inline-refinement '(succByte 1 : Num 255)'
+repl_ repl.inline-refinement-fails 'left (2 : Bool)'
+repl_ repl.inline-refinement-if '(if 1 then 0 else 1 : Bool)'
 # Its lines (master's 98de497c): the commands; assignments (a name keeps
 # its first binding) and `:{ ... :}`; loading and reloading a file; parse
 # errors (the port's parser's words: port/).

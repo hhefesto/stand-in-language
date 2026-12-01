@@ -1,0 +1,4 @@
+status 0
+--- stdout
+StaticCheckError "check failed on 2 (from refinement check at 1:6)"
+--- stderr

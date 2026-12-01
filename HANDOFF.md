@@ -807,6 +807,37 @@ cases, 0 failures; corpus meters 17 and certificates 16 the same; proofs: open
 none, and `bend PROOF.bend --verdict`, NetProof and NetModel `--verdict` print
 ALL PROOFS CHECK. GATE OK. `nix flake check` was not run.
 
+### Merging master, 2026-12-01 (`4e970407`)
+
+The user (2026-12-01, on olimpo; delfos is off the network): "Merge upstream
+4e970407 into bend, then settle and push N4". One commit came in, Sam's
+"support refinement checking inline in expressions": `parseAnnotatedExpr`,
+an alternative of `parseSingleExpr` between the variable and the plain
+parentheses, `( e : T )` parsed as `CheckF RefinementAbort T e` over the
+parentheses' span, and three RefinementTests. Master `4e970407`'s binaries
+are `/tmp/telc/master-4e97040` (`/nix/store/8sbm9ysay84x…-telomare-0.1.0.0`,
+from telomare.cachix.org). What it became:
+
+- `Parse.bend`: after a parenthesized expression a `:` starts the type
+  expression (`FAnn`), and the `)` closes an `S.SCheck{loc, L.KRefine{}, T,
+  e}` whose Loc runs from the `(` to where the space after the `)` stops
+  (`ann.close`, as `app.done` spans an application). Expand, Bind and the
+  rest already took an `SCheck` in a parsed term.
+- `Mega.bend`: the rule `RfAnnot` (36), tried before the plain parentheses,
+  so the parse errors expect `':'` after a parenthesized expression, as
+  master's do.
+- Tests: `tests/front.bend` (two accepted, three rejected, and the check's
+  shape in `parse-spans`); three golden cases `repl.inline-refinement*`,
+  master's three RefinementTests through `telomare-repl --expr`, recorded from
+  master (`2`, the static check's error, `0`); perr: a parse oracle built
+  from master `4e970407` (`/tmp/telc/m4e97`, `ParseOracle.hs` as section 10
+  of `bend/dev/perr/DESIGN.md` says) re-recorded the seven `.master` files
+  whose answers moved (every `expecting ')' or ','` gains `':'`), and
+  `ann.{expr,repl,module}` are 70 new cases (accepted, refused, and
+  megaparsec's quirks: `(f\n  x : 2)` fails as `(f\n  x)` does). perr: 1030
+  cases, 0 failures. Programs that parsed before parse the same, so no other
+  record moves.
+
 ## 4. The plan: P1–P7
 
 **Asked on 2026-10-01:**

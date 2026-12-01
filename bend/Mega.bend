@@ -724,6 +724,7 @@ type Rf is Data:
   RfSDef{}
   RfImport{}
   RfDefinition{}
+  RfAnnot{}
 
 def rf.id(x: Rf) -> U32:
   match x:
@@ -797,6 +798,8 @@ def rf.id(x: Rf) -> U32:
       34
     case RfDefinition{}:
       35
+    case RfAnnot{}:
+      36
 
 # A parser as data: megaparsec's combinators, master's primitives, and a
 # rule by name. NdCol and NdFold note the column (a let's indentLevel,
@@ -945,7 +948,7 @@ def gram(x: Rf) -> Nd:
     case RfSingle{}:
       ch([NdTry{rf(RfString{})}, NdTry{rf(RfNumber{})},
           NdTry{rf(RfPair{})}, NdTry{rf(RfUrec{})}, NdTry{rf(RfList{})},
-          NdTry{rf(RfChurch{})}, NdTry{NdSeq{NdIdent{}, sc()}},
+          NdTry{rf(RfChurch{})}, NdTry{NdSeq{NdIdent{}, sc()}}, NdTry{rf(RfAnnot{})},
           NdTry{sq([sym("("), scn(), expr(), scn(), sym(")")])}])
     case RfApplied{}:
       NdSeq{scn(), NdFold{sep.by1(rf(RfSingle{}), NdTry{NdSeq{scn(), NdGuard{}}})}}
@@ -971,6 +974,9 @@ def gram(x: Rf) -> Nd:
                 NdSeq{rf(RfLocId{}), scn()}}])
     case RfDefinition{}:
       NdAlt{rf(RfSDef{}), rf(RfListDef{})}
+    case RfAnnot{}:
+      sq([sym("("), scn(), expr(), scn(), sym(":"), scn(),
+          NdLbl{"type expression after ':'", NdSeq{expr(), scn()}}, sym(")")])
 
 # What is parsed: master's runParseModule, runParseDefinitions,
 # runParseExpression, its REPL's step (a definition, else an expression,

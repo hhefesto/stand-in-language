@@ -158,14 +158,14 @@ t:1:23:
 1 | main = \input -> (map (\-> dPlus x 48) (concat [(zipWith dPlus (map succ []) (if 0 then [3, 2] els e[0, 0, 4])), (drop 3 (take 1 []))]), 0)
   |                       ^
 unexpected '('
-expecting ')' or ','
+expecting ')', ',', or ':'
 == 32
 t:1:23:
   |
 1 | main = \input -> (map (\x >- dPlus x 48) [(max (dMod 5 (succ 1)) (gcd (succ 1) (succ 1)))], 0)
   |                       ^
 unexpected '('
-expecting ')' or ','
+expecting ')', ',', or ':'
 == 33
 OK
 == 34
@@ -180,7 +180,7 @@ t:1:42:
 1 | main = \input -> (map (\x -> dPlus x 48) (quicksort (take (dMinus
   |                                          ^
 unexpected '('
-expecting ')' or ','
+expecting ')', ',', or ':'
 == 36
 OK
 == 37
@@ -196,14 +196,14 @@ t:1:42:
 1 | main = \input -> (map (\x -> dPlus x 48) (concat [(drop 1 [6, 5, 4]),ake 0 [])]), 0)
   |                                          ^
 unexpected '('
-expecting ')' or ','
+expecting ')', ',', or ':'
 == 39
 t:1:41:
   |
 1 | main = \input -> (map (\x -> dPlus x 48)
   |                                         ^
 unexpected end of input
-expecting '"', '$', '(', ')', ',', '[', '{', integer, or letter
+expecting '"', '$', '(', ')', ',', ':', '[', '{', integer, or letter
 == 40
 OK
 == 41
@@ -212,14 +212,14 @@ t:1:42:
 1 | main = \input -> (map (\x -> dPlus x 48) [(listLength$(concat [(range 0 2), (quicksort [2, 1])]))], 0)
   |                                          ^
 unexpected '['
-expecting ')' or ','
+expecting ')', ',', or ':'
 == 42
 t:1:22:
   |
 1 | main = \input -> (map"\ (\x -> dPlus x 48) [9], 0)
   |                      ^
 unexpected '"'
-expecting ')', ',', or variable
+expecting ')', ',', ':', or variable
 == 43
 OK
 == 44
@@ -230,14 +230,14 @@ t:1:42:
 1 | main = \input -> (map (\x -> dPlus x 48) (range (dMinus (min 3 4) (min 5 0)) (dMinus (gcd (succ 
   |                                          ^
 unexpected '('
-expecting ')' or ','
+expecting ')', ',', or ':'
 == 46
 t:1:42:
   |
 1 | main = \input -> (map (\x -> dPlus x 48) (if (dEqual (dTimes((\f -> f (f 0)) (\z -> (dMinus z 3)))) then (range 0 3) else (quicksort (filter (\x -> dEqual x 3) [2]))), 0)
   |                                          ^
 unexpected '('
-expecting ')' or ','
+expecting ')', ',', or ':'
 == 47
 t:1:166:
   |
@@ -251,14 +251,14 @@ t:1:42:
 1 | main = \input -> (map (\x -> dPlus x 48) (concat [(drop 1 (range 
   |                                          ^
 unexpected '('
-expecting ')' or ','
+expecting ')', ',', or ':'
 == 49
 t:1:23:
   |
 1 | main = \input -> (map (\x -> dPl$us x 48) [(dFactorial 3)], 0)
   |                       ^
 unexpected '('
-expecting ')' or ','
+expecting ')', ',', or ':'
 == 50
 OK
 == 51
@@ -267,7 +267,7 @@ t:1:48:
 1 | main = \input -> (mapcase z (\x -> dPlus x 48) [(min (succ 1) (dMo
   |                                                ^
 unexpected '['
-expecting ')' or ','
+expecting ')', ',', or ':'
 == 52
 OK
 == 53
@@ -287,7 +287,7 @@ t:1:42:
 1 | main = \input -> (map (\x -> dPlus x 48) [(let y  :  = (foldr (\x a -> dPlus x a) 0 [4, 3]) in dPlus y y)], 0)
   |                                          ^
 unexpected '['
-expecting ')' or ','
+expecting ')', ',', or ':'
 == 57
 OK
 == 58
@@ -300,21 +300,21 @@ t:1:42:
 1 | main = \input -> (map (\x -> dPlus x 48) [(let y = (foldr (\x a
   |                                          ^
 unexpected '['
-expecting ')' or ','
+expecting ')', ',', or ':'
 == 61
 t:1:41:
   |
 1 | man = \input -> (map (\x -> dPlus x 48) [(max (min ((\f -) f (f (let y = 4 in dPlus y y))) (\z -> (succ z))) (c2d (times $4 $3))) 9)], 0)
   |                                         ^
 unexpected '['
-expecting ')' or ','
+expecting ')', ',', or ':'
 == 62
 t:1:23:
   |
 1 | main = \input -> (map (\x -> dPlus x 48") [(if 0 then 3 else 4)], 0)
   |                       ^
 unexpected '('
-expecting ')' or ','
+expecting ')', ',', or ':'
 == 63
 OK
 == 64
@@ -323,7 +323,7 @@ t:1:23:
 1 | main = \input -> (map 99999999999999999999-(\x -> dPlus x 48) [(c2d (\f x -> $4 f (f x)))], 0)
   |                       ^
 unexpected '9'
-expecting ')' or ','
+expecting ')', ',', or ':'
 == 65
 t:1:5:
   |
@@ -339,42 +339,42 @@ t:1:42:
 1 | main = \input -> (map (\x -> dPlus x 48) ([dTimes 2 (dMinus (dPlus 3 3) (gcd (succ 0) (succ 1))))], 0)
   |                                          ^
 unexpected '('
-expecting ')' or ','
+expecting ')', ',', or ':'
 == 68
 t:1:20:
   |
 1 | main = \input -> (m->$ap (\x -> dPlus x 48) [(dTimes 1 1)], 0)
   |                    ^
 unexpected '-'
-expecting '"', '$', '(', ')', ',', '[', '{', integer, letter, or variable
+expecting '"', '$', '(', ')', ',', ':', '[', '{', integer, letter, or variable
 == 69
 t:1:42:
   |
 1 | main = \input -> (map (\x -> dPlus x 48) [((x : dFactorial 2)], 0)
   |                                          ^
 unexpected '['
-expecting ')' or ','
+expecting ')', ',', or ':'
 == 70
 t:1:23:
   |
 1 | main = \input -> (map (\
   |                       ^
 unexpected '('
-expecting ')' or ','
+expecting ')', ',', or ':'
 == 71
 t:1:42:
   |
 1 | main = \input -> (map (\x -> dPlus x 48) (zipWith dPlus (map (\x# -> dTimes x 2) (zipWith dPlus [3] [])) (zipWith dPlus (map (\x -> dPlus x 1) []) (if 0 then [] else []))), 0)
   |                                          ^
 unexpected '('
-expecting ')' or ','
+expecting ')', ',', or ':'
 == 72
 t:1:22:
   |
 1 | main = \input -> (map
   |                      ^
 unexpected end of input
-expecting '"', '$', '(', ')', ',', '[', '{', integer, letter, or variable
+expecting '"', '$', '(', ')', ',', ':', '[', '{', integer, letter, or variable
 == 73
 OK
 == 74
@@ -392,42 +392,42 @@ t:1:23:
 1 | main = \input -> (map (\x -> dPlus 
   |                       ^
 unexpected '('
-expecting ')' or ','
+expecting ')', ',', or ':'
 == 77
 t:1:42:
   |
 1 | main = \input -> (map (\x -> dPlus x 48) (concat [(range 3 1), (map (\x -> dPlus "
   |                                          ^
 unexpected '('
-expecting ')' or ','
+expecting ')', ',', or ':'
 == 78
 t:1:23:
   |
 1 | main = \input -> (map (\x -> dPlus x 48( [(dMod 5 (suc 2))], 0)
   |                       ^
 unexpected '('
-expecting ')' or ','
+expecting ')', ',', or ':'
 == 79
 t:1:41:
   |
 1 | main = \input -> (map (\x -> dPlus x 48)
   |                                         ^
 unexpected end of input
-expecting '"', '$', '(', ')', ',', '[', '{', integer, or letter
+expecting '"', '$', '(', ')', ',', ':', '[', '{', integer, or letter
 == 80
 t:1:42:
   |
 1 | main = \input -> (map (\x -> dPlus x 48) [(foldl (\a x -> dPlus a x) (max (dTimes 1 2) (99999999999999999999if 0 then 4 else 0)) (map (\x -> dPlus x 3) (foldr (\x l -> (x, l)) 0 [])))], 0)
   |                                          ^
 unexpected '['
-expecting ')' or ','
+expecting ')', ',', or ':'
 == 81
 t:1:23:
   |
 1 | main = \input -> (map 
   |                       ^
 unexpected end of input
-expecting '"', '$', '(', ')', ',', '[', '{', integer, or letter
+expecting '"', '$', '(', ')', ',', ':', '[', '{', integer, or letter
 == 82
 t:1:7:
   |
@@ -461,7 +461,7 @@ t:1:42:
 1 | main = \input -> (map (\x -> dPlus x 48) [(min (dPlus (dTimes (dMinus 1 5) (dMinus 5 4)) (dFactorial 0)) (let y = (dMod (min 4 3)cc 0)) in dPlus y y))], 0)
   |                                          ^
 unexpected '['
-expecting ')' or ','
+expecting ')', ',', or ':'
 == 89
 t:1:19:
   |
@@ -475,14 +475,14 @@ t:1:42:
 1 | main = \input -> (map (\x -> dPlus x 48) (if (toBool ((\f -> f (f (c2d $3))) (\z -> (dMinus z (dMinus 3 5))))) then (concat [(foldr (\x l -> (x, l)) 0 (if 1 then [4, 5, 3] els"\x41"e [4, 0, 2])), (foldr (\x l -> (x, l)) 0 (map (\x -> dPlus x 1) [4, 3, 0]))]) else [(max (foldr (\x a -> dPlus x a) 0 [2, 2, 6]) (foldr (\x a -> dPlus x a) 0 [6, 6, 0])), (gcd (succ 2) (succ 1)), (dFactorial 3)]), 0)
   |                                          ^
 unexpected '('
-expecting ')' or ','
+expecting ')', ',', or ':'
 == 91
 t:1:21:
   |
 1 | main = \input -> (ma
   |                     ^
 unexpected end of input
-expecting '"', '$', '(', ')', ',', '[', '{', integer, letter, or variable
+expecting '"', '$', '(', ')', ',', ':', '[', '{', integer, letter, or variable
 == 92
 t:1:11:
   |
@@ -495,7 +495,7 @@ t:1:42:
 1 | main = \input -> (map (\x -> dPlus x 48) [(max (c2d (\f x -> $4 f (f x))) (zlet y = (c2d $1) in dPlus y y))], 0)
   |                                          ^
 unexpected '['
-expecting ')' or ','
+expecting ')', ',', or ':'
 == 94
 t:1:122:
   |
@@ -516,21 +516,21 @@ t:1:42:
 1 | main = \input -> (map (\x -> dPlus x 48) (quicksort (if (dEqual (dMinus 5 4) (dMinus 4 1)) then (map (\x 9223372036854775808-> dTimes x 2) (if 1 then [6, 0] else [2])) else (map (\x -> dTimes x 2) (foldr (\x l -> (x, l)) 0 [0])))), 0)
   |                                          ^
 unexpected '('
-expecting ')' or ','
+expecting ')', ',', or ':'
 == 97
 t:1:42:
   |
 1 | main = \input -> (map (\x -> dPlus x 48) (zipWith dPlus (map (\x -> dPlus x (dMinus (c2d $4) (dMod 4 (succ 2)))) (quicksort (quicksort [2, 6]))) (map (\x >- dPlus x 1) (concat [[5, 3], []]))), 0)
   |                                          ^
 unexpected '('
-expecting ')' or ','
+expecting ')', ',', or ':'
 == 98
 t:1:42:
   |
 1 | main = \input -> (map (\x -> dPlus x 48) [(dDiv } (succ 3))], 0)
   |                                          ^
 unexpected '['
-expecting ')' or ','
+expecting ')', ',', or ':'
 == 99
 t:1:2:
   |

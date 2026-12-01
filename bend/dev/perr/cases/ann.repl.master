@@ -1,0 +1,115 @@
+== 0
+OK
+== 1
+OK
+== 2
+OK
+== 3
+1:6:
+  |
+1 | (1 : )
+  |      ^
+unexpected ')'
+expecting type expression after ':'
+== 4
+1:5:
+  |
+1 | (1 :
+  |     ^
+unexpected end of input
+expecting type expression after ':'
+== 5
+1:7:
+  |
+1 | (1 : 2
+  |       ^
+unexpected end of input
+expecting '"', '$', '(', ')', '[', '{', digit, integer, or letter
+== 6
+1:7:
+  |
+1 | (1 : 2, 3)
+  |       ^
+unexpected ','
+expecting '"', '$', '(', ')', '[', '{', digit, integer, or letter
+== 7
+1:7:
+  |
+1 | (1, 2 : 3)
+  |       ^
+unexpected ':'
+expecting '"', '$', '(', ')', '[', '{', integer, or letter
+== 8
+OK
+== 9
+OK
+== 10
+1:4:
+  |
+1 | (f x
+  |    ^
+unexpected 'x'
+expecting ')', ',', or ':'
+== 11
+OK
+== 12
+1:8:
+  |
+1 | (1 : 2 : 3)
+  |        ^
+unexpected ':'
+expecting '"', '$', '(', ')', '[', '{', integer, or letter
+== 13
+1:5:
+  |
+1 | (1 :: 2)
+  |     ^^^^
+unexpected ": 2)"
+expecting type expression after ':'
+== 14
+OK
+== 15
+OK
+== 16
+OK
+== 17
+OK
+== 18
+OK
+== 19
+OK
+== 20
+OK
+== 21
+OK
+== 22
+OK
+== 23
+OK
+== 24
+OK
+== 25
+OK
+== 26
+OK
+== 27
+1:2:
+  |
+1 | (: 1)
+  |  ^^^^
+unexpected ": 1)"
+expecting "case", "if", "let", '"', '$', '(', '[', '\', '{', integer, or letter
+== 28
+1:6:
+  |
+1 | (1 : ,)
+  |      ^^
+unexpected ",)"
+expecting type expression after ':'
+== 29
+1:8:
+  |
+1 | (1 : 2 ]
+  |        ^
+unexpected ']'
+expecting '"', '$', '(', ')', '[', '{', integer, or letter

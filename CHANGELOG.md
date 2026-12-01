@@ -24,6 +24,10 @@
   name. Shadowing and unused let entries are warned about on stderr and in the
   LSP, whose own unbound-name check is gone. See
   `telomare-name-binder-spec.txt`.
+* The Bend `telomare` follows master to `4e970407`: an inline refinement
+  `(e : P)` on any expression, checked as `x : P = e` is (`bend/Parse.bend`,
+  and master's parse errors in `bend/Mega.bend`, which now expect `':'`
+  after a parenthesized expression).
 * The Bend `telomare` follows master to `98c963c2`: the name binder
   (`bend/Bind.bend`, master's `Telomare.Bind`), its warnings on stderr and
   as the language server's warnings (the server's own undefined-variable

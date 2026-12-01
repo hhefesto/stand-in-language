@@ -70,6 +70,8 @@ def accepted() -> List<&2, Bool>:
    accepts("\\(v : Nat) -> v"),
    accepts("\\0 0 -> 1"),
    accepts("case x of (a, b) -> a"),
+   accepts("(succByte 1 : Num 255)"),
+   accepts(lines(["(f x :", "  Num 255)"])),
    accepts("{-c {- nested -} c-} f -- line\n                        x")]
 
 # ParserTests' rejected expressions: trailing input, a let definition out
@@ -80,7 +82,10 @@ def rejected() -> List<&2, Bool>:
    rejects(lines(["let x = 0", "      y = 1", "in (x,y)"])),
    rejects("4294967296"),
    rejects("$4294967296"),
-   rejects("\\4294967296 -> 0")]
+   rejects("\\4294967296 -> 0"),
+   rejects("(1 : )"),
+   rejects("(1 : 2, 3)"),
+   rejects(lines(["(f", "  x : 2)"]))]
 
 def left.assoc(r: Result<&2, &2, P.PErr, S.Parsed()>) -> Bool:
   match r:
@@ -116,6 +121,15 @@ def spans.lam(r: Result<&2, &2, P.PErr, S.Parsed()>) -> Bool:
   match r:
     case Done{S.SLamPat{loc, Con{S.LPat{ploc, S.PVar{L.Name{nloc, "foo"}}}, Nil{}}, b, w}}:
       at.pos(nloc, 1, 2)
+    case _:
+      False{}
+
+# An inline refinement (master's 4e970407) is a refinement check on its
+# expression, at the `(`.
+def spans.ann(r: Result<&2, &2, P.PErr, S.Parsed()>) -> Bool:
+  match r:
+    case Done{S.SApp{a, S.SCheck{loc, L.KRefine{}, S.SVar{t, "Bool"}, S.SApp{b, S.SVar{c, "f"}, S.SVar{d, "x"}}}, S.SVar{e, "y"}}}:
+      at.pos(loc, 1, 1)
     case _:
       False{}
 
@@ -300,7 +314,8 @@ def report(+prelude: String, +charith: String, +ttt: String, +plus: String, +tc:
     IO.print(verdict("parse-left-assoc", left.assoc(P.expression("", "f x y"))))
     IO.print(verdict("parse-spans", spans.var(P.expression("", "foo   "))
       && spans.let(P.expression("", "let foo = 0 in foo"))
-      && spans.lam(P.expression("", "\\foo -> foo"))))
+      && spans.lam(P.expression("", "\\foo -> foo"))
+      && spans.ann(P.expression("", "(f x : Bool) y"))))
     IO.print(verdict("parse-module", module.items(P.module("Example", "import qualified Data.List as L\nmain = 0\n"))))
     IO.print(verdict("parse-empty-list-def", module.fails(P.module("", "[] = []"))))
     IO.print(verdict("expand-errors", arity(expand("[a, b] = [1, 2, 3]\n"))
