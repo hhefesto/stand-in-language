@@ -2359,7 +2359,8 @@ of it:
   exists) or a dispatch's budget of pairs is spent
   (`TELOMARE_IC_GPU_BUDGET`, 2^18).
 - ic.c, "The GPU": `TELOMARE_IC_GPU=FILE` (the shader in SPIR-V; `=1`, the
-  package's `share/telomare/ic.spv`) runs every call's loop there. Vulkan is
+  package's `share/telomare/ic.spv`; unset, empty or `0`, off) runs every
+  call's loop there. Vulkan is
   opened at run time with `dlopen` (`TELOMARE_IC_VULKAN`, else
   `libvulkan.so.1`, else the package's `lib/libvulkan.so.1`), its few
   declarations copied from vulkan_core.h (their layout checked against the

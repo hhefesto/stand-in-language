@@ -6604,8 +6604,10 @@ static void ng_report(void) {
   }
 }
 
+// Unset, empty or "0" leaves the GPU off, as no TELOMARE_IC_GPU at all.
 static bool ng_wanted(void) {
-  return getenv("TELOMARE_IC_GPU") != NULL && ng.state >= 0;
+  const char* s = getenv("TELOMARE_IC_GPU");
+  return s != NULL && s[0] != '\0' && strcmp(s, "0") != 0 && ng.state >= 0;
 }
 
 // --meter keeps a run on the one loop (nt.one_loop, Native.bend: the user's

@@ -3,7 +3,7 @@
 ## Unreleased
 
 * `TELOMARE_IC_GPU=1` (or a shader's path) runs the interaction net's loop
-  on a GPU through Vulkan (an experiment, off unless set): a compute shader
+  on a GPU through Vulkan (an experiment, off when unset, empty or `0`): a compute shader
   printed from the same rule table, firing the pairs one at a time in the
   CPU loop's order, so every display and count is the same; on an RX 580
   it is about 300 times slower per interaction than the CPU's loop.
