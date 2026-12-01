@@ -6218,6 +6218,10 @@ static struct {
   VkFence fence;
   NgBuf buf[4];  // the agents, the templates, the control state, the work
   u32 budget;
+  // the bytes the buffers hold, and the most they may: the GPU may also
+  // draw the screen, and running it out of memory kills the display server
+  // (2026-12-01, olimpo's RX 580)
+  u64 held, limit;
   u64 calls, dispatches, rooms, fired;
   VkResult (*CreateInstance)(const VkInstanceCreateInfo*, const void*, VkInstance*);
   VkResult (*EnumeratePhysicalDevices)(VkInstance, u32*, VkPhysicalDevice*);
@@ -6263,6 +6267,9 @@ static bool ng_off(const char* why) {
 
 // A host-visible, coherent buffer of at least `bytes`, mapped.
 static bool ng_buf(NgBuf* nb, u64 bytes) {
+  if (bytes > ng.limit || ng.held > ng.limit - bytes) {
+    return false;
+  }
   VkBufferCreateInfo bi = {NG_ST_BUFFER, NULL, 0, bytes, NG_USE_STORAGE, 0, 0, NULL};
   if (ng.CreateBuffer(ng.dev, &bi, NULL, &nb->b) != 0) {
     return false;
@@ -6285,6 +6292,7 @@ static bool ng_buf(NgBuf* nb, u64 bytes) {
   }
   nb->p = (u32*)p;
   nb->bytes = bytes;
+  ng.held += bytes;
   return true;
 }
 
@@ -6292,6 +6300,7 @@ static void ng_unbuf(NgBuf* nb) {
   if (nb->b != NULL) {
     ng.DestroyBuffer(ng.dev, nb->b, NULL);
     ng.FreeMemory(ng.dev, nb->m, NULL);  // unmaps it
+    ng.held -= nb->bytes;
   }
   nb->b = NULL;
   nb->m = NULL;
@@ -6502,6 +6511,9 @@ static bool ng_open(void) {
   if (ng.AllocateCommandBuffers(ng.dev, &cai, &ng.cb) != 0 || ng.CreateFence(ng.dev, &fi, NULL, &ng.fence) != 0) {
     return ng_off("no command buffer");
   }
+  // TELOMARE_IC_GPU_MEMORY: the MiB the buffers may hold, 1024 unless set
+  const char* lm = getenv("TELOMARE_IC_GPU_MEMORY");
+  ng.limit = (lm ? (u64)strtoull(lm, NULL, 10) : 1024) << 20;
   if (!ng_buf(&ng.buf[0], 4096) || !ng_buf(&ng.buf[1], 4096) || !ng_buf(&ng.buf[2], 4096)
       || !ng_buf(&ng.buf[3], 4096)) {
     return ng_off("no buffers");
@@ -6547,7 +6559,19 @@ static void ng_dispatch(void) {
   ng.dispatches += 1;
 }
 
-// A call on the GPU; false if there is none (the CPU runs it).
+// The words back to Bend's blocks, grown as C's would have.
+static void ng_back(Nt* x, u32* c) {
+  while (x->cap < c[NG_CAP]) {
+    nt_grow(x);
+  }
+  memcpy(x->m, ng.buf[0].p, (u64)x->cap * 32);
+  memcpy(x->t, ng.buf[1].p, (u64)x->tw * 4);
+  x->sp = c[NG_SP]; x->bump = c[NG_BUMP]; x->free = c[NG_FREE]; x->label = c[NG_LABEL];
+  x->fuel = c[NG_FUEL]; x->err = c[NG_ERR]; x->why = c[NG_WHY];
+}
+
+// A call on the GPU; false if there is none (the CPU runs it, or goes on
+// from where the GPU stopped).
 static bool ng_reduce(Nt* x) {
   if (!ng_ready()) {
     return false;
@@ -6578,21 +6602,17 @@ static bool ng_reduce(Nt* x) {
       ng.rooms += 1;
       if (c[NG_WANT] == 0xFFFFFFFFu || !ng_room(0, (u64)c[NG_WANT] * 32, ng.buf[0].bytes)
           || !ng_room(3, (u64)c[NG_WWANT] * 4, 0)) {
-        fprintf(stderr, "telomare: the net outgrew the GPU's buffers\n");
-        abort();
+        // C's own stop for room: the words so far go back, and the CPU goes
+        // on from them as C goes on after growing (a walk starts its stacks
+        // empty), so the run ends the same
+        ng_back(x, c);
+        return ng_off("the net outgrew the GPU's memory (TELOMARE_IC_GPU_MEMORY)");
       }
       continue;
     }
     break;
   }
-  // The words back to Bend's blocks, grown as C's would have.
-  while (x->cap < c[NG_CAP]) {
-    nt_grow(x);
-  }
-  memcpy(x->m, ng.buf[0].p, (u64)x->cap * 32);
-  memcpy(x->t, ng.buf[1].p, (u64)x->tw * 4);
-  x->sp = c[NG_SP]; x->bump = c[NG_BUMP]; x->free = c[NG_FREE]; x->label = c[NG_LABEL];
-  x->fuel = c[NG_FUEL]; x->err = c[NG_ERR]; x->why = c[NG_WHY];
+  ng_back(x, c);
   return true;
 }
 

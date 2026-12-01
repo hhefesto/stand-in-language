@@ -2372,7 +2372,12 @@ of it:
   buffers bigger when it asks (`GPU_ROOM`), and copies the words back,
   Bend's block grown as C's grow would have. `--meter` keeps it (its count
   is the one loop's). `nt_reduce`'s body is now `nt_step` (one turn), the
-  same code.
+  same code. The buffers hold at most `TELOMARE_IC_GPU_MEMORY` MiB (1024):
+  a net that outgrows it goes back to the CPU at the shader's room stop,
+  which goes on as C does after growing (tictactoe at 1 and 4 MiB: the
+  same output and 7,534,180 interactions). Why: on 2026-12-01 a test of
+  512 copies of a net at once ran olimpo's RX 580 out of memory, and the
+  display server (Xorg) died with it, ending the user's session.
 - The flake: `icSpv` (glslang from `leanPkgs`), installed with a link to
   the Vulkan loader in the package; the dev shell has `glslangValidator` and
   sets `TELOMARE_IC_VULKAN`. `gate.sh gpu`: the native test (the net word

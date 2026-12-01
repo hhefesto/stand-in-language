@@ -7,6 +7,8 @@
   printed from the same rule table, firing the pairs one at a time in the
   CPU loop's order, so every display and count is the same; on an RX 580
   it is about 300 times slower per interaction than the CPU's loop.
+  `TELOMARE_IC_GPU_MEMORY` (MiB, 1024 unless set) caps the GPU's buffers; a
+  net that outgrows it goes on on the CPU, with the same result.
 * `TELOMARE_IC_THREADS=N` runs the interaction net's loop on N threads (an
   experiment, off unless set): the same displays, and on 4 cores a gain only
   for wide runs. `--meter` keeps a run on the one loop, so the interaction
