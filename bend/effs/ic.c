@@ -5989,8 +5989,21 @@ static void nt_loop_one(Nt* x) {
   nt_reduce(x);
 }
 
+// --meter keeps a run on the one loop (nt.one_loop, Native.bend: the user's
+// decision, 2026-12-01), so the count it prints is IC.bend's.
+static int nt_one;
+
+Term nt_one_loop_run(Env e, Term* f, IoWork* w) {
+  nt_one = 1;
+  return term_pak(CID(Unit), 0);
+}
+
+static void __attribute__((constructor)) nt_one_loop_use(void) {
+  io_eff(CID(nt.one_loop), nt_one_loop_run);
+}
+
 static void nt_loop(Nt* x) {
-  u32 n = ntp_threads();
+  u32 n = nt_one ? 0 : ntp_threads();
   if (n > 0) {
     ntp_reduce(x, n);
     // what is left runs on one loop only when the fuel ran short

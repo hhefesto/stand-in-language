@@ -163,24 +163,33 @@ threads() {
     c=$(basename "${c%.telc-ic}")
     [ -f "test/golden/expected/$c.ic-compile" ] || pats="$pats $c.compile"
   done
+  # --meter keeps a run on the one loop (the user's decision, 2026-12-01), so
+  # the meters are checked whole, count and all.
   for n in ${GOLDEN_THREADS:-4}; do
     echo "== goldens, $n threads"
     TELOMARE_IC_THREADS=$n bash test/golden/run.sh "$B" check-shown $pats > "$S/logs/goldens-t$n.out" 2>&1
     tail -1 "$S/logs/goldens-t$n.out"
     grep -q '^FAIL' "$S/logs/goldens-t$n.out" && { grep '^FAIL' "$S/logs/goldens-t$n.out"; fail=1; }
+    TELOMARE_IC_THREADS=$n bash test/golden/run.sh "$B" check '*.ic-meter' > "$S/logs/goldens-meter-t$n.out" 2>&1
+    tail -1 "$S/logs/goldens-meter-t$n.out"
+    grep -q '^FAIL' "$S/logs/goldens-meter-t$n.out" && { grep '^FAIL' "$S/logs/goldens-meter-t$n.out"; fail=1; }
   done
+  # The corpus on threads: its displays the oracle's, and its meters the
+  # port's records whole.
   cd "$R/bend/dev/corpus"
   for n in ${CORPUS_THREADS:-2 4 8}; do
-    echo "== corpus meters, $n threads"
+    echo "== corpus, $n threads"
     m=0
     for ref in *.hs-ic; do
       p=${ref%.hs-*}
       o=$S/logs/corpus-$p.t$n
-      TELOMARE_IC_THREADS=$n timeout 600 "$B/telomare" $p.tel --ic --meter < /dev/null > $o 2>&1
-      if ! diff -q <(grep -v '^IC interactions' $o) $ref > /dev/null; then echo "METER DISPLAY DIFF $p"; fail=1
+      TELOMARE_IC_THREADS=$n timeout 600 "$B/telomare" $p.tel --ic < /dev/null > $o 2>&1
+      TELOMARE_IC_THREADS=$n timeout 600 "$B/telomare" $p.tel --ic --meter < /dev/null > $o.meter 2>&1
+      if ! diff -q $o $ref > /dev/null; then echo "DISPLAY DIFF $p"; fail=1
+      elif ! diff -q $o.meter $p.port-ic-meter > /dev/null; then echo "METER DIFF $p"; fail=1
       else m=$((m+1)); fi
     done
-    echo "meters shown the same: $m"
+    echo "shown and metered the same: $m"
   done
   cd "$R"
 }

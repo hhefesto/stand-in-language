@@ -100,5 +100,33 @@ def run(p: IC.Prog, net: IC.Net, input: Co.D, fuel: U32) -> IO(IC.Run):
     case IC.Prog{entry, +bodies, words, maxk, +os}:
       finish(IC.Read{bodies, os}, IC.start(entry, input)(IC.CS{IC.reset(net, fuel), Map.new(&2, List<&2, U32>)}))
 
+# `--meter` keeps a run on the one loop (P8 N4, the user's decision,
+# 2026-12-01): on many threads the interaction count is the order pairs
+# fire in's (guided copying copies what is built when it fires), so a
+# metered run fires them as IC.bend does, and every count printed is the
+# reference's. TELOMARE_IC_THREADS then changes nothing.
+def nt.one_loop() -> IO(Unit):
+  import "./effs/ic.c"
+  import "./effs/ic.js"
+
+# Whether the command line asks for the meter (as Main.bend's options read
+# it: the word anywhere).
+def metered(xs: List<String>) -> Bool:
+  match xs:
+    case Nil{}:
+      False{}
+    case Con{+x, rest}:
+      String.eq(x, "--meter") || metered(rest)
+
+def one.if(meter: Bool) -> IO(Unit):
+  match meter:
+    case True{}:
+      nt.one_loop()
+    case False{}:
+      IO.pure(Unit, Unit{})
+
 def main() -> IO(Unit):
-  M.app(~run)
+  do IO<Unit>:
+    xs : List<String> <- IO.args()
+    one.if(metered(xs))
+    M.app(~run)

@@ -58,6 +58,14 @@ depends on the order pairs fire in, which leaves the user a decision
 (section 8). Next, in the user's order, is N5; whether N4 gets a second
 round first is the user's call.
 
+**Updated 2026-12-01, on olimpo** (delfos is off the network; the work is
+in `/tmp/telo-n4`, branch `n4-settle`, from delfos's `bend-n4` at
+`168955fd`). The user: "Merge upstream 4e970407 into bend, then settle and
+push N4", then "N5 GPU (Vulkan on olimpo)". telomare/master `4e970407` (an
+inline refinement `(e : T)`) is merged and ported (section 3, "Merging
+master, 2026-12-01"). N4's count is decided (section 8): `--meter` keeps a
+run on the one loop. Next is N5, on olimpo's RX 580 (P8).
+
 **This file is committed only so it travels.** Master keeps HANDOFF.md out
 of the tree (`27bec343`), and so does `bend/dev/` (the dev tools and the
 parity corpus, committed for the move too). Drop both commits ("Hand off
@@ -3289,16 +3297,18 @@ that never uses one runs on master).
   (`span_fade` 45%, `term_drop` 40%, `spin_33` 12%), under 1% in Plan.bend
   (section 3, "Worse: compile time"). Which copies is not traced. N4 did
   not need it; open.
-- N4's count, **a decision for the user**: on many threads a run shows what
-  the one loop shows, but where guided copying runs its interaction count
-  is the order's (P8, "N4, the first round": tictactoe's game 7,532,353 to
-  7,533,850 on threads, 7,534,180 on one loop). Now a threaded run prints
-  its own count with `--meter`, and `gate.sh threads` compares everything
-  else. The other way: `--meter` keeps a run on the one loop, so every
-  count printed is the reference's. Either way the fuel counts the same
-  interactions, so a run within about 0.1% of its limit could stop on
-  threads and not on one loop, or the other way round (not seen in the
-  gate's runs).
+- N4's count, **decided by the user (2026-12-01)**: "`--meter` keeps a run
+  on one loop, so every count printed is the reference's". On many threads
+  a run shows what the one loop shows, but where guided copying runs its
+  interaction count is the order's (P8, "N4, the first round": tictactoe's
+  game 7,532,353 to 7,533,850 on threads, 7,534,180 on one loop). So
+  `Native.bend`'s main calls `nt.one_loop` when the command line has
+  `--meter` (ic.c's `nt_one`: `TELOMARE_IC_THREADS` is then ignored), and
+  `gate.sh threads` checks the `.ic-meter` goldens and the corpus's meters
+  whole on threads. Still open, and not seen in the gate's runs: an unmetered
+  run on threads spends its fuel at its own count, so a run within about
+  0.1% of its limit could stop on threads and not on one loop, or the other
+  way round.
 - Appendix A analogues, kept for byte-identical output:
   - `__case_*` helper names, with the pruner keeping
     `and`/`listEqual`/`foldl`/`abort` by name (`Desugar.bend`,

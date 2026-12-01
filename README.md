@@ -121,9 +121,10 @@ from the same table, with the net's state in registers and instantiation and
 guided copying in assembly too: the tic-tac-toe game below takes about a
 quarter fewer cycles on an i7-1160G7, a third fewer on a Ryzen 7 3700X.
 `TELOMARE_IC_THREADS=N` fires the pairs on N threads instead, an experiment
-for now: what a run shows is the same, but its interaction count can differ
-a little from run to run (guided copying copies what is built when it
-fires), and on 4 cores only a wide run gains: the tic-tac-toe game's loop is
+for now: what a run shows is the same, but its interaction count would
+differ a little from run to run (guided copying copies what is built when it
+fires), so `--meter` keeps a run on the one loop and prints its count; and
+on 4 cores only a wide run gains: the tic-tac-toe game's loop is
 about 15% faster on 4 threads than in assembly, narrow runs are slower (see
 HANDOFF.md, P8, N4). IC.bend stays the definition: it fires
 the few pairs the C hands back (those that make a stuck value or count a

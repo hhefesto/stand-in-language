@@ -3,8 +3,10 @@
 ## Unreleased
 
 * `TELOMARE_IC_THREADS=N` runs the interaction net's loop on N threads (an
-  experiment, off unless set): the same displays, an interaction count that
-  can vary from run to run, and on 4 cores a gain only for wide runs.
+  experiment, off unless set): the same displays, and on 4 cores a gain only
+  for wide runs. `--meter` keeps a run on the one loop, so the interaction
+  count it prints is always the one loop's (on threads it would depend on
+  the order pairs fire in).
   `TELOMARE_IC_LOOP=prof` measures how parallel a run is, and
   `TELOMARE_IC_REPORT` times the loop.
 * On x86-64 the interaction net's loop runs in assembly, printed from the
