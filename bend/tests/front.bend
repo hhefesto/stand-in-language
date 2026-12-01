@@ -72,6 +72,7 @@ def accepted() -> List<&2, Bool>:
    accepts("case x of (a, b) -> a"),
    accepts("(succByte 1 : Num 255)"),
    accepts(lines(["(f x :", "  Num 255)"])),
+   accepts(lines(["(f", "  x : 2)"])),
    accepts("{-c {- nested -} c-} f -- line\n                        x")]
 
 # ParserTests' rejected expressions: trailing input, a let definition out
@@ -84,8 +85,7 @@ def rejected() -> List<&2, Bool>:
    rejects("$4294967296"),
    rejects("\\4294967296 -> 0"),
    rejects("(1 : )"),
-   rejects("(1 : 2, 3)"),
-   rejects(lines(["(f", "  x : 2)"]))]
+   rejects("(1 : 2, 3)")]
 
 def left.assoc(r: Result<&2, &2, P.PErr, S.Parsed()>) -> Bool:
   match r:

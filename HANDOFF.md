@@ -834,7 +834,7 @@ from telomare.cachix.org). What it became:
 - `Mega.bend`: the rule `RfAnnot` (36), tried before the plain parentheses,
   so the parse errors expect `':'` after a parenthesized expression, as
   master's do.
-- Tests: `tests/front.bend` (two accepted, three rejected, and the check's
+- Tests: `tests/front.bend` (three accepted, two rejected, and the check's
   shape in `parse-spans`); three golden cases `repl.inline-refinement*`,
   master's three RefinementTests through `telomare-repl --expr`, recorded from
   master (`2`, the static check's error, `0`); perr: a parse oracle built
@@ -842,7 +842,9 @@ from telomare.cachix.org). What it became:
   of `bend/dev/perr/DESIGN.md` says) re-recorded the seven `.master` files
   whose answers moved (every `expecting ')' or ','` gains `':'`), and
   `ann.{expr,repl,module}` are 70 new cases (accepted, refused, and
-  megaparsec's quirks: `(f\n  x : 2)` fails as `(f\n  x)` does). perr: 1030
+  megaparsec's quirks: `x = (f\n  x : 2)` fails in a module as `x = (f\n
+  x)` does, the `x` left of lineFold's column, while the expression
+  `(f\n  x : 2)` parses). perr: 1030
   cases, 0 failures. Programs that parsed before parse the same, so no other
   record moves.
 
