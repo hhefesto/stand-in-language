@@ -106,8 +106,8 @@ def run(p: IC.Prog, net: IC.Net, input: Co.D, fuel: U32) -> IO(IC.Run):
 # metered run fires them as IC.bend does, and every count printed is the
 # reference's. TELOMARE_IC_THREADS then changes nothing.
 def nt.one_loop() -> IO(Unit):
-  import "./effs/ic.c"
-  import "./effs/ic.js"
+  import "./effs/one.c"
+  import "./effs/one.js"
 
 # Whether the command line asks for the meter (as Main.bend's options read
 # it: the word anywhere).

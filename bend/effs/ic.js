@@ -6,10 +6,3 @@ function nt_reduce(mem, tpl, sp, bump, free, label, fuel, err, cap) {
 }
 
 io_eff(CID(nt.reduce), nt_reduce);
-
-// nt.one_loop: here there is only Bend's loop.
-function nt_one_loop() {
-  return { $: CID(Unit) };
-}
-
-io_eff(CID(nt.one_loop), nt_one_loop);
