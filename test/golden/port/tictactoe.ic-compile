@@ -1,6 +1,6 @@
 status 0
 --- stdout
 --- stderr
-wrote tictactoe.telc (126098 nodes, sources e769a3b92b38)
+wrote tictactoe.telc (126119 nodes, sources 50eaaac31707)
 --- files
-f56fe4642c8d3f2de57c487c1638cd48d71f8b5344c21059455611f8d8ae2a8f 566183 tictactoe.telc
+c96382a047f244d95f51476095d299a3cde4e0e54b473cf35511a5f65d4992d9 566653 tictactoe.telc
